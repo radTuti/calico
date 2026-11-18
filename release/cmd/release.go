@@ -232,25 +232,21 @@ func releasePrepCommand(cfg *Config) *cli.Command {
 		Name:  "prep",
 		Usage: "Prepare for a Calico release",
 		Flags: flags,
-		Action: withLogging(withSummary(cfg, "release-prep", func(_ context.Context, c *cli.Command) (string, map[string]any, error) {
+		Action: withLogging(func(_ context.Context, c *cli.Command) error {
 			// Determine the versions to use for the release.
 			gitVer, err := version.GitVersion(commandRunner)
 			if err != nil {
-				return "", nil, err
+				return err
 			}
 			ver, err := version.DetermineReleaseVersion(gitVer, c.String(devTagSuffixFlag.Name))
 			if err != nil {
-				return "", nil, err
-			}
-			outs := map[string]any{
-				"version": ver.String(),
+				return err
 			}
 			operatorVer := ver.String()
-			outs["operator"] = operatorVer
 
 			// Generate release notes
 			if _, err := outputs.ReleaseNotes(github.Client(commandRunner), c.String(orgFlag.Name), cfg.RepoRootDir, "", ver); err != nil {
-				return ver.String(), outs, fmt.Errorf("generate release notes: %w", err)
+				return fmt.Errorf("generate release notes: %w", err)
 			}
 
 			// Prepare the release using the manager.
@@ -267,15 +263,13 @@ func releasePrepCommand(cfg *Config) *cli.Command {
 			}
 			r, err := calico.NewManager(opts...)
 			if err != nil {
-				return ver.String(), outs, fmt.Errorf("calico manager: %w", err)
+				return fmt.Errorf("calico manager: %w", err)
 			}
-			branch, err := r.PrepareRelease()
-			if err != nil {
-				return ver.String(), outs, fmt.Errorf("prepare release: %w", err)
+			if _, err := r.PrepareRelease(); err != nil {
+				return fmt.Errorf("prepare release: %w", err)
 			}
-			outs["branch"] = branch
-			return ver.String(), outs, nil
-		})),
+			return nil
+		}),
 	}
 }
 

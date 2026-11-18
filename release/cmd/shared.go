@@ -23,7 +23,6 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/sirupsen/logrus"
 	"github.com/snowzach/rotatefilehook"
@@ -96,40 +95,6 @@ func withLogging(action cli.ActionFunc) cli.ActionFunc {
 		logFileName := strings.ReplaceAll(cmdName, " ", "-") + ".log"
 		configureLogging(logFileName)
 		return action(ctx, c)
-	}
-}
-
-// SummaryAction is a command action that returns a version string,
-// structured outputs, and an error. The version identifies the summary
-// file path. Outputs are included in the summary YAML.
-type SummaryAction func(context.Context, *cli.Command) (string, map[string]any, error)
-
-// withSummary wraps a SummaryAction with timing, status, and summary file
-// emission. The step name identifies the summary file (e.g. "release-prep").
-// Summary write failures are logged but never mask the action error.
-func withSummary(cfg *Config, step string, action SummaryAction) cli.ActionFunc {
-	return func(ctx context.Context, c *cli.Command) error {
-		started := time.Now()
-		ver, outputsMap, actionErr := action(ctx, c)
-
-		status := "success"
-		if actionErr != nil {
-			status = "failure"
-		}
-		if ver == "" {
-			ver = "unknown"
-		}
-		summary := outputs.StepSummary{
-			Status:    status,
-			Started:   started,
-			Completed: time.Now(),
-			Outputs:   outputsMap,
-		}
-		outputDir := outputs.SummaryOutputDir(cfg.RepoRootDir)
-		if err := outputs.WriteSummary(outputDir, ver, step, summary); err != nil {
-			logrus.WithError(err).Warn("Failed to write summary file")
-		}
-		return actionErr
 	}
 }
 
