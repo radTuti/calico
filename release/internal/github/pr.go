@@ -57,8 +57,8 @@ type PullRequest struct {
 	issues LabelService
 }
 
-// Open reuses an open PR for Head, so a re-run passes and finishes the
-// reviewers and labels a failed run left off.
+// Open leaves an open PR for Head as it is: people change its labels and
+// reviewers once it is open.
 func (p PullRequest) Open() error {
 	ctx := context.Background()
 	p = p.withClient()
@@ -75,6 +75,7 @@ func (p PullRequest) Open() error {
 	switch {
 	case pr != nil:
 		log.WithField("PR", pr.GetHTMLURL()).Warn("PR already exists")
+		return nil
 	case p.Local:
 		log.WithFields(logrus.Fields{"title": p.Title, "reviewers": p.Reviewers, "labels": p.Labels}).Info("Would open PR")
 		return nil

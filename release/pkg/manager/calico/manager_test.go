@@ -314,8 +314,6 @@ func TestBuild(t *testing.T) {
 	})
 }
 
-// releasePrereqs fails fast when the tag points at a different commit, before
-// the build runs.
 func TestReleasePrereqs(t *testing.T) {
 	newManager := func(t *testing.T, repo github.Repo) *CalicoManager {
 		f := newFakeRunner()
@@ -355,27 +353,76 @@ func TestReleasePrereqs(t *testing.T) {
 	})
 }
 
-func TestReleasePrereqsTagConflict(t *testing.T) {
+func TestPreReleaseValidate(t *testing.T) {
+	const ver = "v3.30.0"
+	for _, tc := range []struct {
+		name    string
+		tags    string
+		wantErr bool
+	}{
+		{name: "an untagged HEAD passes the tag check"},
+		{name: "this run's own tag on HEAD passes the tag check", tags: ver},
+		{name: "another version's tag on HEAD fails", tags: "v3.29.0\n" + ver, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &CalicoManager{
+				runner:          newFakeRunner().on("git tag --points-at HEAD", tc.tags, nil),
+				repoRoot:        t.TempDir(),
+				calicoVersion:   testVersion(t, ver),
+				imageRegistries: defaultRegistries,
+			}
+			err := r.PreReleaseValidate()
+			if got := err != nil && strings.Contains(err.Error(), "already has tag"); got != tc.wantErr {
+				t.Errorf("PreReleaseValidate() = %v, want a tag error %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestCreateTagNode(t *testing.T) {
 	const (
 		ver      = "v3.30.0"
 		headSHA  = "1111111111111111111111111111111111111111"
 		otherSHA = "2222222222222222222222222222222222222222"
 	)
-	f := newFakeRunner()
-	f.on("git rev-parse --abbrev-ref HEAD", "release-v3.30", nil)
-	f.on("git rev-parse --verify --quiet HEAD^{commit}", headSHA, nil)
-	f.on(fmt.Sprintf("git rev-parse --verify --quiet refs/tags/%s^{commit}", ver), otherSHA, nil)
+	resolveTag := fmt.Sprintf("git rev-parse --verify --quiet refs/tags/%s^{commit}", ver)
+	for _, tc := range []struct {
+		name     string
+		tagSHA   string
+		tagErr   error
+		wantDone bool
+	}{
+		{name: "done with the tag on HEAD", tagSHA: headSHA, wantDone: true},
+		{name: "not done without the tag", tagErr: errNoGitRef},
+		{name: "not done with the tag on another commit", tagSHA: otherSHA},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeRunner().
+				on("git rev-parse --verify --quiet HEAD^{commit}", headSHA, nil).
+				on(resolveTag, tc.tagSHA, tc.tagErr)
+			r := &CalicoManager{runner: f, calicoVersion: testVersion(t, ver)}
+			if err := r.createTagNode().Done(); (err == nil) != tc.wantDone {
+				t.Errorf("Done() = %v, want done %v", err, tc.wantDone)
+			}
+		})
+	}
+}
 
-	r := &CalicoManager{runner: f, calicoVersion: testVersion(t, ver), repo: github.Repo{Owner: "myfork", Name: "calico"}}
-	err := r.releasePrereqs()
-	if err == nil {
-		t.Fatal("releasePrereqs() = nil, want conflict error")
-	}
-	for _, sub := range []string{otherSHA, headSHA} {
-		if !strings.Contains(err.Error(), sub) {
-			t.Errorf("error %q does not contain %q", err.Error(), sub)
+func TestDirsCreated(t *testing.T) {
+	r := &CalicoManager{outputDir: filepath.Join(t.TempDir(), "out"), tmpDir: filepath.Join(t.TempDir(), "tmp")}
+	t.Run("not done before the dirs exist", func(t *testing.T) {
+		if err := r.dirsCreated(); err == nil {
+			t.Error("dirsCreated() = nil, want an error")
 		}
-	}
+	})
+	t.Run("done once createDirs ran", func(t *testing.T) {
+		if err := r.createDirs(); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.dirsCreated(); err != nil {
+			t.Errorf("dirsCreated() = %v, want nil", err)
+		}
+	})
 }
 
 func TestCheckImagesBuilt(t *testing.T) {
@@ -447,7 +494,7 @@ func TestAssertReleaseNotesPresent(t *testing.T) {
 	t.Run("build validation fails without notes", func(t *testing.T) {
 		// HEAD carries a tag, so this also checks a later failure keeps the notes error.
 		r := &CalicoManager{
-			runner:          newFakeRunner(),
+			runner:          newFakeRunner().on("git tag --points-at HEAD", "v3.29.0", nil),
 			repoRoot:        t.TempDir(),
 			calicoVersion:   testVersion(t, ver),
 			imageRegistries: defaultRegistries,

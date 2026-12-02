@@ -260,16 +260,15 @@ func (r *CalicoManager) prepPrereqs() error {
 	if err := r.repo.Validate(); err != nil {
 		return err
 	}
+	// Prep force-switches back to the base branch, which would drop uncommitted edits.
+	if dirty, err := command.Git(r.runner).In(r.repoRoot).Dirty(); err != nil {
+		return fmt.Errorf("check git repo is clean: %w", err)
+	} else if dirty {
+		return fmt.Errorf("there are uncommitted changes in the repository, please commit or stash them before preparing the release")
+	}
 	if !r.validate {
 		logrus.Warn("Skipping release preparation validation")
 		return nil
-	}
-
-	// Check that the git repo is clean.
-	if dirty, err := command.Git(r.runner).In(r.repoRoot).Dirty(); err != nil {
-		return fmt.Errorf("failed to check if git repo is clean: %w", err)
-	} else if dirty {
-		return fmt.Errorf("there are uncommitted changes in the repository, please commit or stash them before preparing the release")
 	}
 
 	if r.validateBranch {

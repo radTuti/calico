@@ -225,11 +225,12 @@ func (t TagPush) Validate(distribution.Upload) error {
 	if t.Remote == "" {
 		errs = append(errs, fmt.Errorf("no git remote for tag %s", t.Tag))
 	}
-	_, err := t.git.Resolve(tagRefPrefix + t.Tag)
-	if errors.Is(err, command.ErrGitRefNotFound) {
-		err = fmt.Errorf("no local tag %s", t.Tag)
+	if tagged, err := TagAtHEAD(t.git, t.Tag); err != nil {
+		errs = append(errs, err)
+	} else if !tagged {
+		errs = append(errs, fmt.Errorf("no local tag %s", t.Tag))
 	}
-	return errors.Join(append(errs, err)...)
+	return errors.Join(errs...)
 }
 
 // Pushed fails unless the remote has the tag at the local tag's commit.

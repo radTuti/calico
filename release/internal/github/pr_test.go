@@ -68,7 +68,7 @@ func TestPullRequestOpen(t *testing.T) {
 	}{
 		{name: "local without a token calls nothing", local: true, noToken: true},
 		{name: "opens a PR and finishes it", want: append([]string{list, created}, finish...)},
-		{name: "reuses an open PR and finishes it", fake: fakePulls{open: existing}, want: append([]string{list}, finish...)},
+		{name: "leaves an open PR as it is", fake: fakePulls{open: existing}, want: []string{list}},
 		{name: "local looks up but opens nothing", local: true, want: []string{list}},
 		{name: "local with an open PR changes nothing", local: true, fake: fakePulls{open: existing}, want: []string{list}},
 		{name: "a failed lookup stops", fake: fakePulls{listErr: errors.New("boom")}, want: []string{list}, wantErr: "list open PRs"},

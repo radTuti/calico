@@ -339,6 +339,21 @@ func (r *CalicoManager) createDirs() error {
 	return errors.Join(errStack...)
 }
 
+func (r *CalicoManager) dirsCreated() error {
+	dirs := []string{r.uploadDir()}
+	if r.tmpDir != "" {
+		dirs = append(dirs, r.tmpDir)
+	}
+	for _, dir := range dirs {
+		if info, err := os.Stat(dir); err != nil {
+			return err
+		} else if !info.IsDir() {
+			return fmt.Errorf("%s is not a directory", dir)
+		}
+	}
+	return nil
+}
+
 func (r *CalicoManager) mustBuildValidation() error {
 	var errs []error
 	if r.outputDir == "" {
@@ -391,7 +406,8 @@ func (r *CalicoManager) buildPlan() []plan.Node {
 				}
 				return r.canBuildValidation()
 			},
-			Do: r.createDirs,
+			Do:   r.createDirs,
+			Done: r.dirsCreated,
 		},
 	}
 	if r.isHashRelease {
@@ -466,6 +482,17 @@ func (r *CalicoManager) createTagNode() plan.Node {
 		Do: func() error {
 			ver := r.calicoVersion.String()
 			return branch.CreateTag(command.Git(r.runner).In(r.repoRoot), ver, branch.TagMessage("Release "+ver))
+		},
+		Done: func() error {
+			ver := r.calicoVersion.String()
+			tagged, err := branch.TagAtHEAD(command.Git(r.runner).In(r.repoRoot), ver)
+			if err != nil {
+				return err
+			}
+			if !tagged {
+				return fmt.Errorf("tag %s is not on HEAD", ver)
+			}
+			return nil
 		},
 		Rollback: func() error {
 			return branch.DeleteTag(command.Git(r.runner).In(r.repoRoot), r.calicoVersion.String())
@@ -675,9 +702,15 @@ func (r *CalicoManager) PreReleaseValidate() error {
 	if err := r.checkBranch(fmt.Sprintf(`^(%s-%s|build-v\d+\.\d+\.\d+)$`, r.releaseBranchPrefix, releaseBranchTail), "release branch"); err != nil {
 		errs = append(errs, err)
 	}
-	// Check that we're not already on a git tag.
-	if out, err := r.git("describe", "--exact-match", "--tags", "--match", command.VersionTags, "HEAD"); err == nil {
-		errs = append(errs, fmt.Errorf("already on a tag (%s), refusing to create release", out))
+	// This run's own tag at HEAD is a re-run; the tag node skips it.
+	if out, err := r.git("tag", "--points-at", "HEAD", "--list", command.VersionTags); err != nil {
+		errs = append(errs, fmt.Errorf("list tags at HEAD: %w", err))
+	} else {
+		for _, tag := range strings.Fields(out) {
+			if tag != r.calicoVersion.String() {
+				errs = append(errs, fmt.Errorf("HEAD already has tag %s, refusing to release %s", tag, r.calicoVersion))
+			}
+		}
 	}
 
 	// Check that the repository is not a shallow clone. We need correct history.
@@ -889,10 +922,6 @@ func (r *CalicoManager) releasePrereqs() error {
 		if !reflect.DeepEqual(r.imageRegistries, defaultRegistries) {
 			return fmt.Errorf("image registries cannot be different from default registries for a release")
 		}
-	}
-
-	if _, err := branch.TagAtHEAD(command.Git(r.runner).In(r.repoRoot), r.calicoVersion.String()); err != nil {
-		return err
 	}
 
 	return nil

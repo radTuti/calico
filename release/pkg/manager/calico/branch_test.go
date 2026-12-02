@@ -222,4 +222,13 @@ func TestPrepPrereqs(t *testing.T) {
 			t.Error("prepPrereqs() = nil, want an error")
 		}
 	})
+
+	t.Run("a dirty tree fails with validation off", func(t *testing.T) {
+		f := newFakeRunner()
+		f.on("git describe", "v3.30.0-0-gabcdef123456-dirty", nil)
+		r := &CalicoManager{runner: f, repoRoot: "/repo", repo: github.Repo{Owner: "projectcalico", Name: "calico", Remote: "origin"}}
+		if err := r.prepPrereqs(); err == nil || !strings.Contains(err.Error(), "uncommitted changes") {
+			t.Errorf("prepPrereqs() = %v, want an uncommitted changes error", err)
+		}
+	})
 }

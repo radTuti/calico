@@ -238,6 +238,19 @@ func TestTagUpload(t *testing.T) {
 		}
 	})
 
+	t.Run("a local tag on another commit fails validation", func(t *testing.T) {
+		u, _ := upload(PushTagOptions{}, map[string]string{
+			resolveTag: remoteSHA,
+			"git rev-parse --verify --quiet HEAD^{commit}": localSHA,
+		})
+		err := u.Handler.(distribution.Validator).Validate(u)
+		for _, sha := range []string{localSHA, remoteSHA} {
+			if err == nil || !strings.Contains(err.Error(), sha) {
+				t.Errorf("Validate() = %v, want an error naming %s", err, sha)
+			}
+		}
+	})
+
 	t.Run("a tag without a remote fails validation", func(t *testing.T) {
 		rec := &command.Recorder{Reply: func(command.Call) (string, error) { return localSHA, nil }}
 		u := TagUpload(PushTagOptions{Tag: testTag, Runner: rec})
