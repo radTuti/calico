@@ -461,11 +461,8 @@ release: release/bin/release
 	@release/bin/release release build
 
 # Publish an already built release.
-release-publish: release/bin/release bin/gh bin/ghr bin/helm bin/crane
+release-publish: release/bin/release bin/gh bin/ghr bin/helm
 	@release/bin/release release publish
-
-release-public: bin/gh release/bin/release
-	@release/bin/release release public
 
 # Create a release branch.
 create-release-branch: release/bin/release
