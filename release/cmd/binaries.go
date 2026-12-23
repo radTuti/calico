@@ -16,10 +16,12 @@ package main
 
 import (
 	"context"
+	"slices"
 
 	cli "github.com/urfave/cli/v3"
 
 	"github.com/projectcalico/calico/release/internal/binaries"
+	"github.com/projectcalico/calico/release/internal/github"
 )
 
 var binariesSubCommands = func(cfg *Config) []*cli.Command {
@@ -37,10 +39,13 @@ func binariesCommand(cfg *Config) *cli.Command {
 }
 
 var (
-	binariesBuildFlags  = []cli.Flag{hashreleaseFlag}
+	binariesBuildFlags  = slices.Clone(standaloneHashreleaseFlags)
 	binariesBuildAction = func(cfg *Config) func(ctx context.Context, c *cli.Command) error {
 		return func(_ context.Context, c *cli.Command) error {
 			configureLogging("binaries-build.log")
+			if err := operatorRepo(cfg, c, github.ReuseClone).Clone(); err != nil {
+				return err
+			}
 			ver, err := releaseVersion(cfg, c)
 			if err != nil {
 				return err

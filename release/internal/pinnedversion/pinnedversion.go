@@ -29,6 +29,7 @@ import (
 	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/defaults"
 	"github.com/projectcalico/calico/release/internal/hashreleaseserver"
+	"github.com/projectcalico/calico/release/internal/operator"
 	"github.com/projectcalico/calico/release/internal/registry"
 	"github.com/projectcalico/calico/release/internal/version"
 )
@@ -122,13 +123,25 @@ func pinnedFrom(p *Pin) PinnedVersion {
 	}
 }
 
-// operatorComponent is the operator this build ships.
-var operatorComponent = func(cfg Config, productVer string) registry.Component {
-	return registry.Component{
-		Image:    cmp.Or(cfg.Operator.Image, registry.OperatorImage),
+// operatorComponent is the operator this build ships. An operator commit
+// builds a different image for each product version, so a pinned operator
+// repo's version carries the product version.
+var operatorComponent = func(cfg Config, productVer string) (registry.Component, error) {
+	c := registry.Component{
+		Image:    cmp.Or(cfg.Operator.Image, operator.Image),
 		Registry: cmp.Or(cfg.Operator.Registry, registry.DefaultOperatorRegistry),
 		Version:  productVer,
 	}
+	i := slices.IndexFunc(cfg.Repos, func(r Repo) bool { return r.Component == operator.ComponentName })
+	if i < 0 {
+		return c, nil
+	}
+	v, err := cfg.Repos[i].GitVersion(cfg.runner())
+	if err != nil {
+		return registry.Component{}, fmt.Errorf("operator git version: %w", err)
+	}
+	c.Version = v + "-" + productVer
+	return c, nil
 }
 
 // componentImage maps a component name to its image name.

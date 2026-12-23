@@ -128,7 +128,7 @@ func NewManager(opts ...Option) (*CalicoManager, error) {
 		helmRepoURL:      charts.DefaultRepoURL,
 		helmRegistries:   registry.DefaultHelmRegistries,
 		operatorRegistry: registry.DefaultOperatorRegistry,
-		operatorImage:    registry.OperatorImage,
+		operatorImage:    operator.Image,
 	}
 
 	for _, o := range opts {
@@ -1287,7 +1287,8 @@ func (r *CalicoManager) publishContainerImages() error {
 		opts = append(opts, images.WithScan(scan))
 	}
 	if r.retagImages {
-		opts = append(opts,
+		opts = append(
+			opts,
 			images.WithRetag(r.fromRegistry, r.fromTag, !r.gitRef),
 			images.FromHashrelease(r.hashrelease.Name),
 		)
@@ -1420,7 +1421,7 @@ func (r *CalicoManager) publishBranchTag() error {
 			"registry": reg,
 			"branch":   branch,
 		}).Warning("Skip moving the branch tag outside the default registry")
-		return r.publishOperatorBranchTag(branch)
+		return nil
 	}
 	registry, err := r.getRegistryFromManifests()
 	if err != nil {
@@ -1453,7 +1454,7 @@ func (r *CalicoManager) publishBranchTag() error {
 	); err != nil {
 		return fmt.Errorf("publish branch %s tag images: %w", branch, err)
 	}
-	return r.publishOperatorBranchTag(branch)
+	return nil
 }
 
 // releaseBranch returns "" for a branch with no branch tag. An official release
@@ -1484,39 +1485,11 @@ func (r *CalicoManager) releaseBranch() (string, error) {
 	return name, nil
 }
 
-func (r *CalicoManager) publishOperatorBranchTag(branch string) error {
-	if !r.includesOperator() {
-		logrus.WithField("branch", branch).Info("Skip moving the operator branch tag: the operator is off")
-		return nil
-	}
-	if registry.DefaultOperatorRegistry != r.operatorRegistry {
-		logrus.WithFields(logrus.Fields{
-			"registry": r.operatorRegistry,
-			"branch":   branch,
-		}).Info("Skip moving the operator branch tag outside the default registry")
-		return nil
-	}
-
-	// The operator publishes to its own registries, so it takes a pass of its own.
-	if err := operator.PublishBranchTag(
-		r.operatorConfig(),
-		operator.Variants(), branch,
-		operator.WithRunner(r.runner),
-		operator.WithArches(r.architectures...),
-		operator.WithLogsDir(r.logsDir),
-		operator.WithDryRun(r.planOptions.Local),
-	); err != nil {
-		return fmt.Errorf("publish branch %s tag operator image: %w", branch, err)
-	}
-	return nil
-}
-
 func (r *CalicoManager) operatorConfig() operator.Operator {
 	return operator.Operator{
-		RepoRoot:   r.repoRoot,
-		Version:    r.operatorVersion,
-		Image:      r.operatorImage,
-		Registries: []string{r.operatorRegistry},
+		Version:  r.operatorVersion,
+		Image:    r.operatorImage,
+		Registry: r.operatorRegistry,
 	}
 }
 

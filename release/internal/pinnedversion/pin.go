@@ -32,6 +32,7 @@ import (
 	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/fsutil"
 	"github.com/projectcalico/calico/release/internal/hashreleaseserver"
+	"github.com/projectcalico/calico/release/internal/operator"
 	"github.com/projectcalico/calico/release/internal/registry"
 	"github.com/projectcalico/calico/release/internal/version"
 )
@@ -169,6 +170,10 @@ func (p *Pin) HelmChartVersion() string {
 func (p *Pin) Released() map[string]registry.Component {
 	components := make(map[string]registry.Component, len(p.Components)+1)
 	for name, c := range p.Components {
+		// The operator repo's version is the pin's Operator, without the product suffix.
+		if name == operator.ComponentName {
+			continue
+		}
 		// A component that names its own image keeps it, e.g. coreos/flannel.
 		if c.Image == "" && !slices.Contains(noImageComponents, name) {
 			c.Image = componentImage(name)
@@ -427,6 +432,10 @@ func (l LocalLoader) source() (*Pin, error) {
 	if err != nil {
 		return nil, err
 	}
+	op, err := operatorComponent(l.Config, productVer)
+	if err != nil {
+		return nil, err
+	}
 	maps.Copy(components, repos)
 
 	name, err := releaseName(branch, productVer)
@@ -440,7 +449,7 @@ func (l LocalLoader) source() (*Pin, error) {
 		ProductVersion:  productVer,
 		ChartVersion:    l.Config.ChartVersion,
 		ProductRegistry: cmp.Or(l.Config.Registry, registry.DefaultProductRegistry),
-		Operator:        operatorComponent(l.Config, productVer),
+		Operator:        op,
 		Components:      components,
 		branch:          branch,
 	}, nil

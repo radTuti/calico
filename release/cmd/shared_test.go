@@ -184,7 +184,7 @@ var fakeRepo = func(t *testing.T, version string) string {
 		}
 	}
 	write(filepath.Join("ocp", "02-tigera-operator.yaml"), "          image: quay.io/calico/calico:"+version+"\n")
-	write("tigera-operator.yaml", "          image: quay.io/calico/operator:"+version+"\n")
+	write("tigera-operator.yaml", "          image: quay.io/tigera/operator:"+version+"\n")
 	writeChartValues(t, root)
 	return root
 }
@@ -193,7 +193,7 @@ var fakeRepo = func(t *testing.T, version string) string {
 // its edits target, so a fixture missing one fails the way the real tree would.
 var fakeChartValues = map[string]string{
 	"tigera-operator": `tigeraOperator:
-  image: calico/operator
+  image: tigera/operator
   version: master
   registry: quay.io
 calicoctl:
@@ -232,7 +232,6 @@ func TestHashreleaseBuilds(t *testing.T) {
 			name  string
 			flags []cli.Flag
 		}{
-			{name: "operator", flags: operatorBuildFlags},
 			{name: "manifests", flags: manifestsBuildFlags},
 			{name: "charts", flags: chartsBuildFlags},
 		} {
@@ -241,7 +240,7 @@ func TestHashreleaseBuilds(t *testing.T) {
 				cmd := &cli.Command{
 					Flags: freshFlags(tc.flags),
 					Action: func(_ context.Context, c *cli.Command) error {
-						got = pinConfig(&Config{RepoRootDir: "/repo"}, c)
+						got = pinConfig(&Config{RepoRootDir: "/repo", TmpDir: t.TempDir()}, c)
 						return nil
 					},
 				}
@@ -345,7 +344,7 @@ func TestRecordsDir(t *testing.T) {
 func TestPinForRelease(t *testing.T) {
 	root := fakeRepo(t, "v3.30.0")
 	operatorManifest := filepath.Join(root, "manifests", "tigera-operator.yaml")
-	if err := os.WriteFile(operatorManifest, []byte("          image: quay.io/calico/operator:v1.38.0\n"), 0o644); err != nil {
+	if err := os.WriteFile(operatorManifest, []byte("          image: quay.io/tigera/operator:v1.38.0\n"), 0o644); err != nil {
 		t.Fatalf("write operator manifest: %v", err)
 	}
 	prev := loadPin
@@ -412,7 +411,7 @@ func TestPostreleaseChecksArgs(t *testing.T) {
 	})
 	t.Run("rejects the operator in the image list", func(t *testing.T) {
 		p := base
-		p.Images = []string{"node", "operator"}
+		p.Images = []string{"node", registry.OperatorImage}
 		if _, err := p.args(); err == nil {
 			t.Error("args: want an error for the operator image")
 		}
@@ -428,7 +427,7 @@ func TestPostreleaseChecksArgs(t *testing.T) {
 
 func TestImagesToCheck(t *testing.T) {
 	const productVer = "v3.31.0-1-gabc"
-	op := operator.Operator{Version: "v1.40.0-1-gdef", Image: registry.OperatorImage, Registries: []string{"quay.io/calico"}}
+	op := operator.Operator{Version: "v1.40.0-1-gdef", Image: registry.OperatorImage, Registry: "quay.io/calico"}
 	orig := operator.Variants
 	t.Cleanup(func() { operator.Variants = orig })
 	operator.Variants = func() []operator.Variant { return []operator.Variant{{Name: "standard"}} }

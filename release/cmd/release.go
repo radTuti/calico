@@ -96,22 +96,30 @@ var releaseSubCommands = func(cfg *Config) []*cli.Command {
 				configureLogging("release-build.log")
 
 				// Determine the versions to use for the release.
-				o, err := releaseOperator(cfg, c)
+				o, opRepo, err := releaseOperator(cfg, c)
 				if err != nil {
 					return fmt.Errorf("operator: %w", err)
 				}
+				if err := opRepo.Clone(); err != nil {
+					return fmt.Errorf("clone operator %s: %w", o.Version, err)
+				}
+				logsDir := filepath.Join(cfg.LogsDir, o.Product.Version)
 
 				// Configure the builder.
 				opts := []calico.Option{
 					calico.WithRepoRoot(cfg.RepoRootDir),
 					calico.WithReleaseBranchPrefix(c.String(releaseBranchPrefixFlag.Name)),
-					calico.WithVersion(o.ProductVersion),
+					calico.WithVersion(o.Product.Version),
 					calico.WithDevTagIdentifier(c.String(devTagSuffixFlag.Name)),
-					calico.WithOperatorImage(operator.Registry(*o), o.Image, o.Version),
-					calico.WithOutputDir(releaseOutputDir(cfg.RepoRootDir, o.ProductVersion)),
-					calico.WithRecordsDir(outputs.RecordsDir(cfg.OutputDir, o.ProductVersion)),
+					calico.WithOperatorImage(o.Registry, o.Image, o.Version),
+					calico.WithOperator(operator.Driver{
+						Do:     operatorBuild(c, *o, operatorVariants(c), false, logsDir),
+						Verify: operatorVerifyBuild(c, *o, operatorVariants(c), logsDir),
+					}),
+					calico.WithOutputDir(releaseOutputDir(cfg.RepoRootDir, o.Product.Version)),
+					calico.WithRecordsDir(outputs.RecordsDir(cfg.OutputDir, o.Product.Version)),
 					calico.WithTmpDir(cfg.TmpDir),
-					calico.WithLogsDir(filepath.Join(cfg.LogsDir, o.ProductVersion)),
+					calico.WithLogsDir(logsDir),
 					calico.WithRepo(c.String(orgFlag.Name), c.String(repoFlag.Name), c.String(repoRemoteFlag.Name)),
 					calico.WithImages(c.Bool(imagesFlagName)),
 					calico.WithArchitectures(c.StringSlice(archFlag.Name)),
@@ -127,12 +135,6 @@ var releaseSubCommands = func(cfg *Config) []*cli.Command {
 					calico.WithHelmIndex(c.Bool(helmIndexFlagName)),
 					calico.WithValidation(c.Bool(validationFlag.Name)),
 					calico.WithReleaseBranchValidation(c.Bool(branchCheckFlag.Name)),
-					// The operator carries the versions of the images it deploys in its binary, so a
-					// release rebuilds it rather than retagging the one a hashrelease published.
-					calico.WithOperator(operator.Driver{
-						Do:     operatorBuild(c, *o, operatorVariants(c), false, filepath.Join(cfg.LogsDir, o.ProductVersion)),
-						Verify: operatorVerifyBuild(c, *o, operatorVariants(c), filepath.Join(cfg.LogsDir, o.ProductVersion)),
-					}),
 					calico.WithPlanOptions(plan.Options{
 						Preview: c.Bool(planFlag.Name),
 						Local:   c.Bool(localFlag.Name),
@@ -159,19 +161,29 @@ var releaseSubCommands = func(cfg *Config) []*cli.Command {
 			Action: func(_ context.Context, c *cli.Command) error {
 				configureLogging("release-publish.log")
 
-				o, err := releaseOperator(cfg, c)
+				o, opRepo, err := releaseOperator(cfg, c)
 				if err != nil {
 					return fmt.Errorf("operator: %w", err)
 				}
+				if err := opRepo.Clone(); err != nil {
+					return fmt.Errorf("clone operator %s: %w", o.Version, err)
+				}
+				logsDir := filepath.Join(cfg.LogsDir, o.Product.Version)
+				recordsDir := outputs.RecordsDir(cfg.OutputDir, o.Product.Version)
 				opts := []calico.Option{
 					calico.WithRepoRoot(cfg.RepoRootDir),
 					calico.WithReleaseBranchPrefix(c.String(releaseBranchPrefixFlag.Name)),
-					calico.WithVersion(o.ProductVersion),
-					calico.WithOperatorImage(operator.Registry(*o), o.Image, o.Version),
-					calico.WithOutputDir(releaseOutputDir(cfg.RepoRootDir, o.ProductVersion)),
-					calico.WithRecordsDir(outputs.RecordsDir(cfg.OutputDir, o.ProductVersion)),
+					calico.WithVersion(o.Product.Version),
+					calico.WithOperatorImage(o.Registry, o.Image, o.Version),
+					calico.WithOperator(operator.Driver{
+						Preflight: operatorCanPublish(c, *o),
+						Do:        operatorPublish(c, *o, operatorVariants(c), false, recordsDir, logsDir),
+						Verify:    operatorVerifyPublish(c, *o, operatorVariants(c), recordsDir),
+					}),
+					calico.WithOutputDir(releaseOutputDir(cfg.RepoRootDir, o.Product.Version)),
+					calico.WithRecordsDir(recordsDir),
 					calico.WithTmpDir(cfg.TmpDir),
-					calico.WithLogsDir(filepath.Join(cfg.LogsDir, o.ProductVersion)),
+					calico.WithLogsDir(logsDir),
 					calico.WithRepo(c.String(orgFlag.Name), c.String(repoFlag.Name), c.String(repoRemoteFlag.Name)),
 					calico.WithImages(c.Bool(imagesFlagName)),
 					calico.WithImageReleaseDirs(c.StringSlice(imageReleaseDirsFlag.Name)),
@@ -179,14 +191,9 @@ var releaseSubCommands = func(cfg *Config) []*cli.Command {
 					calico.WithHelmIndex(c.Bool(helmIndexFlagName)),
 					calico.WithGitRef(c.Bool(gitRefFlag.Name)),
 					calico.WithGithubRelease(c.Bool(githubReleaseFlag.Name)),
-					calico.WithDraftRelease(!c.Bool(publishGithubReleaseFlag.Name)),
+					calico.WithDraftRelease(c.Bool(draftGithubReleaseFlag.Name)),
 					calico.WithValidation(c.Bool(validationFlag.Name)),
 					calico.WithReleaseBranchValidation(c.Bool(branchCheckFlag.Name)),
-					calico.WithOperator(operator.Driver{
-						Preflight: operatorCanPublish(c, *o),
-						Do:        operatorPublish(c, *o, operatorVariants(c), false, outputs.RecordsDir(cfg.OutputDir, o.ProductVersion), filepath.Join(cfg.LogsDir, o.ProductVersion)),
-						Verify:    operatorVerifyPublish(c, *o, operatorVariants(c), outputs.RecordsDir(cfg.OutputDir, o.ProductVersion)),
-					}),
 					calico.WithPlanOptions(plan.Options{
 						Preview: c.Bool(planFlag.Name),
 						Local:   c.Bool(localFlag.Name),
@@ -225,9 +232,10 @@ var releaseSubCommands = func(cfg *Config) []*cli.Command {
 }
 
 func releasePrepCommand(cfg *Config) *cli.Command {
-	flags := slices.Clone(productFlags)
+	flags := append(slices.Clone(productFlags), operatorGitFlags...)
 	flags = append(
 		flags,
+		operatorFlag(),
 		branchCheckFlag,
 		validationFlag,
 		localFlag,
@@ -249,8 +257,15 @@ func releasePrepCommand(cfg *Config) *cli.Command {
 			outs := map[string]any{
 				"version": ver.String(),
 			}
-			operatorVer := ver.String()
-			outs["operator"] = operatorVer
+			opRepo, err := operatorCheckout(cfg, c)
+			if err != nil {
+				return ver.String(), outs, err
+			}
+			operatorVer, err := operator.DetermineVersion(commandRunner, opRepo.Dir(), c.String(operatorDevTagSuffixFlag.Name))
+			if err != nil {
+				return ver.String(), outs, err
+			}
+			outs["operator"] = operatorVer.String()
 
 			// Generate release notes
 			if _, err := outputs.ReleaseNotes(github.Client(commandRunner), c.String(orgFlag.Name), cfg.RepoRootDir, "", ver); err != nil {
@@ -262,7 +277,7 @@ func releasePrepCommand(cfg *Config) *cli.Command {
 				calico.WithRepoRoot(cfg.RepoRootDir),
 				calico.WithReleaseBranchPrefix(c.String(releaseBranchPrefixFlag.Name)),
 				calico.WithVersion(ver.String()),
-				calico.WithOperatorVersion(operatorVer),
+				calico.WithOperatorVersion(operatorVer.String()),
 				calico.WithRepo(c.String(orgFlag.Name), c.String(repoFlag.Name), c.String(repoRemoteFlag.Name)),
 				calico.WithTmpDir(cfg.TmpDir),
 				calico.WithValidation(c.Bool(validationFlag.Name)),
@@ -286,12 +301,11 @@ func releasePrepCommand(cfg *Config) *cli.Command {
 // releaseBuildFlags returns the flags for release build command.
 func releaseBuildFlags() []cli.Flag {
 	f := append(slices.Clone(productFlags), buildStepFlags(false)...)
+	f = append(f, operatorBuildCommandFlags...)
 	f = append(f,
 		registryFlag,
 		archFlag,
-		imageReleaseDirsFlag)
-	f = append(f, operatorBuildCommandFlags...)
-	f = append(f,
+		imageReleaseDirsFlag,
 		branchCheckFlag,
 		validationFlag,
 		localFlag,
@@ -381,6 +395,7 @@ var releaseValidationFlags = []cli.Flag{
 	releaseBranchPrefixFlag,
 	registryFlag,
 	operatorRegistryFlag,
+	operatorImageFlag,
 	helmRegistryFlag,
 }
 
@@ -414,7 +429,7 @@ var releaseValidationAction = func(cfg *Config) func(ctx context.Context, c *cli
 			Remote:           c.String(repoRemoteFlag.Name),
 			Images:           imgs,
 			Registries:       regs,
-			OperatorRegistry: operatorRegistries(c)[0],
+			OperatorRegistry: operatorRegistry(c),
 			HelmRegistries:   helmRegs,
 			ChartIndexURL:    charts.DefaultRepoURL,
 		})

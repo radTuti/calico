@@ -49,7 +49,7 @@ var (
 		return reg[0]
 	}
 	pinConfig = func(cfg *Config, c *cli.Command) pinnedversion.Config {
-		return pinnedversion.Config{
+		pc := pinnedversion.Config{
 			Dir:                 cfg.TmpDir,
 			RootDir:             cfg.RepoRootDir,
 			Runner:              commandRunner,
@@ -57,10 +57,14 @@ var (
 			ReleaseBranchPrefix: c.String(releaseBranchPrefixFlag.Name),
 			Registry:            productRegistry(c),
 			Operator: registry.Component{
-				Image:    registry.OperatorImage,
-				Registry: operatorRegistries(c)[0],
+				Image:    operatorImage(c),
+				Registry: operatorRegistry(c),
 			},
 		}
+		if r := operatorRepo(cfg, c); r != nil {
+			pc.Repos = append(pc.Repos, operatorPinRepo(r))
+		}
+		return pc
 	}
 
 	localPinLoader = func(cfg pinnedversion.Config) pinnedversion.LocalLoader {
@@ -113,6 +117,9 @@ var hashreleaseBuildAction = func(cfg *Config) func(_ context.Context, c *cli.Co
 			return err
 		}
 
+		if err := operatorRepo(cfg, c).Clone(); err != nil {
+			return err
+		}
 		pin, err := pinForBuild(cfg, c)
 		if err != nil {
 			return err
@@ -133,8 +140,6 @@ var hashreleaseBuildAction = func(cfg *Config) func(_ context.Context, c *cli.Co
 			}
 		}
 
-		productRegistriesFromFlag := c.StringSlice(registryFlag.Name)
-
 		o := pinnedOperator(cfg, c, pin.Operator, pin.ProductVersion)
 
 		// Extract the pinned version as a hashrelease.
@@ -149,7 +154,7 @@ var hashreleaseBuildAction = func(cfg *Config) func(_ context.Context, c *cli.Co
 			calico.WithRepoRoot(cfg.RepoRootDir),
 			calico.WithReleaseBranchPrefix(c.String(releaseBranchPrefixFlag.Name)),
 			calico.WithVersion(pin.ProductVersion),
-			calico.WithOperatorImage(operator.Registry(o), o.Image, o.Version),
+			calico.WithOperatorImage(o.Registry, o.Image, o.Version),
 			calico.WithOperator(operator.Driver{
 				Do:     operatorBuild(c, o, operatorVariants(c), true, filepath.Join(cfg.LogsDir, pin.ProductVersion)),
 				Verify: operatorVerifyBuild(c, o, operatorVariants(c), filepath.Join(cfg.LogsDir, pin.ProductVersion)),
@@ -181,8 +186,8 @@ var hashreleaseBuildAction = func(cfg *Config) func(_ context.Context, c *cli.Co
 				Skip:    skipSet(c.StringSlice(skipFlagName)),
 			}),
 		}
-		if len(productRegistriesFromFlag) > 0 {
-			opts = append(opts, calico.WithImageRegistries(productRegistriesFromFlag))
+		if r := c.StringSlice(registryFlag.Name); len(r) > 0 {
+			opts = append(opts, calico.WithImageRegistries(r))
 		}
 		r, err := calico.NewManager(opts...)
 		if err != nil {
@@ -250,7 +255,7 @@ var hashreleasePublishAction = func(cfg *Config) func(_ context.Context, c *cli.
 			calico.WithHashrelease(*hashrel, *serverCfg),
 			calico.WithRepoRoot(cfg.RepoRootDir),
 			calico.WithVersion(hashrel.ProductVersion),
-			calico.WithOperatorImage(operator.Registry(o), o.Image, o.Version),
+			calico.WithOperatorImage(o.Registry, o.Image, o.Version),
 			calico.WithOutputDir(hashrel.Source),
 			calico.WithRecordsDir(outputs.RecordsDir(cfg.OutputDir, hashrel.Hash)),
 			calico.WithTmpDir(cfg.TmpDir),
@@ -353,7 +358,7 @@ var hashreleaseBuildFlags = func() []cli.Flag {
 
 // validateHashreleaseBuildFlags checks that the flags are set correctly for the hashrelease build command.
 var validateHashreleaseBuildFlags = func(c *cli.Command) error {
-	if len(c.StringSlice(registryFlag.Name)) > 0 && len(c.StringSlice(operatorRegistryFlag.Name)) == 0 {
+	if len(c.StringSlice(registryFlag.Name)) > 0 && c.String(operatorRegistryFlag.Name) == "" {
 		return fmt.Errorf("%s must be set if %s is set", operatorRegistryFlag.Name, registryFlag.Name)
 	}
 
@@ -375,7 +380,7 @@ var validateHashreleaseBuildFlags = func(c *cli.Command) error {
 			logrus.Warn("Building images without specifying a registry will result in images being built with the default registries")
 		}
 
-		if len(c.StringSlice(operatorRegistryFlag.Name)) == 0 {
+		if c.String(operatorRegistryFlag.Name) == "" {
 			logrus.Warnf("Local builds should specify an operator registry using %s", operatorRegistryFlag.Name)
 		}
 	}
@@ -499,9 +504,9 @@ var hashreleaseValidateAction = func(cfg *Config) func(_ context.Context, c *cli
 			return err
 		}
 		op := operator.Operator{
-			Version:    pin.Operator.Version,
-			Image:      pin.Operator.Image,
-			Registries: []string{pin.Operator.Registry},
+			Version:  pin.Operator.Version,
+			Image:    pin.Operator.Image,
+			Registry: pin.Operator.Registry,
 		}
 		site := hashreleaseserver.HashreleaseURL(pin.ReleaseName)
 		p := postreleaseChecks{

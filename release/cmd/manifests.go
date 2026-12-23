@@ -16,9 +16,11 @@ package main
 
 import (
 	"context"
+	"slices"
 
 	cli "github.com/urfave/cli/v3"
 
+	"github.com/projectcalico/calico/release/internal/github"
 	"github.com/projectcalico/calico/release/internal/manifests"
 	"github.com/projectcalico/calico/release/internal/registry"
 )
@@ -37,14 +39,15 @@ var manifestsSubcommands = func(cfg *Config) []*cli.Command {
 	}
 }
 
-var manifestsBuildFlags = []cli.Flag{
-	registryFlag, operatorRegistryFlag,
-	ocpBundleFlag, hashreleaseFlag, releaseBranchPrefixFlag,
-}
+var manifestsBuildFlags = append(slices.Clone(standaloneHashreleaseFlags),
+	registryFlag, ocpBundleFlag)
 
 var manifestsBuildAction = func(cfg *Config) func(context.Context, *cli.Command) error {
 	return func(_ context.Context, c *cli.Command) error {
 		configureLogging("manifests-build.log")
+		if err := operatorRepo(cfg, c, github.ReuseClone).Clone(); err != nil {
+			return err
+		}
 		m, err := pinnedManifests(cfg, c, oncePin(pinForBuild))
 		if err != nil {
 			return err
@@ -100,8 +103,8 @@ var pinnedManifests = func(cfg *Config, c *cli.Command, pin pinned) (*manifests.
 		Version:  ver.String(),
 		Operator: registry.Component{
 			Version:  operatorVer.String(),
-			Image:    registry.OperatorImage,
-			Registry: operatorRegistries(c)[0],
+			Image:    operatorImage(c),
+			Registry: operatorRegistry(c),
 		},
 		Registry:  firstRegistry(c),
 		OutputDir: releaseOutputDir(cfg.RepoRootDir, ver.String()),

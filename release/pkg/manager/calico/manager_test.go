@@ -2058,31 +2058,12 @@ func TestPublishBranchTag(t *testing.T) {
 						t.Errorf("branch tag env = %v, want IMAGETAG=%s", got, tt.wantTag)
 					}
 				}
-
-				// The operator carries the branch tag too, published to its own registries.
-				opTarget := root + "/operator $ make retag-build-images-with-registries"
-				if got := f.ran(opTarget); got != tt.wantBranchTag {
-					t.Errorf("operator branch tag publish ran = %v, want %v (calls: %v)", got, tt.wantBranchTag, f.calls())
-				}
-				if tt.wantBranchTag {
-					env := f.envFor(opTarget)
-					if !slices.Contains(env, "IMAGETAG="+tt.wantTag) {
-						t.Errorf("operator branch tag env = %v, want IMAGETAG=%s", env, tt.wantTag)
-					}
-					// These targets iterate DEV_REGISTRIES, so it names the
-					// destination rather than a retag source.
-					want := "DEV_REGISTRIES=" + r.operatorRegistry
-					if !slices.Contains(env, want) {
-						t.Errorf("operator branch tag env = %v, want %s", env, want)
-					}
-				}
 			})
 		}
 	})
 
 	// The branch tag is a release-channel convention, so a build aimed at some
-	// other registry must not push one there. The operator is gated separately
-	// because it publishes to registries of its own.
+	// other registry must not push one there.
 	t.Run("skipped for a non-default product registry", func(t *testing.T) {
 		f := newFakeRunner()
 		r, root := imageManager(t, f, "")
@@ -2092,30 +2073,6 @@ func TestPublishBranchTag(t *testing.T) {
 		}
 		if got := root + "/cmd/calico $ make " + branchTagTarget; f.ran(got) {
 			t.Errorf("ran %q for a registry outside the default (calls: %v)", got, f.calls())
-		}
-	})
-
-	t.Run("skipped when the operator is off", func(t *testing.T) {
-		f := newFakeRunner()
-		r, root := imageManager(t, f, "")
-		r.operator = operator.Driver{}
-		if err := r.publishContainerImages(); err != nil {
-			t.Fatalf("publishContainerImages: %v", err)
-		}
-		if got := root + "/operator $ make " + branchTagTarget; f.ran(got) {
-			t.Errorf("ran %q with the operator off (calls: %v)", got, f.calls())
-		}
-	})
-
-	t.Run("skipped for a non-default operator registry", func(t *testing.T) {
-		f := newFakeRunner()
-		r, root := imageManager(t, f, "")
-		r.operatorRegistry = "quay.io/somewhere-else"
-		if err := r.publishContainerImages(); err != nil {
-			t.Fatalf("publishContainerImages: %v", err)
-		}
-		if got := root + "/operator $ make " + branchTagTarget; f.ran(got) {
-			t.Errorf("ran %q for a registry outside the defaults (calls: %v)", got, f.calls())
 		}
 	})
 

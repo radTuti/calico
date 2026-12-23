@@ -26,6 +26,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/projectcalico/calico/release/internal/command"
+	"github.com/projectcalico/calico/release/internal/operator"
 	"github.com/projectcalico/calico/release/internal/registry"
 )
 
@@ -57,7 +58,7 @@ func testPin() *Pin {
 		ProductVersion: testProductVersion,
 		branch:         "release-v3.31",
 		Operator: registry.Component{
-			Image:    registry.OperatorImage,
+			Image:    operator.Image,
 			Registry: registry.DefaultOperatorRegistry,
 			Version:  testProductVersion,
 		},
@@ -375,6 +376,45 @@ func TestLocalLoaderGenerates(t *testing.T) {
 			t.Errorf("no pinned version file in %s: %v", want, statErr)
 		}
 	}
+
+	t.Run("an operator checkout versions the operator and the hash", func(t *testing.T) {
+		const operatorVer = "v1.44.0-3-g0123456789ab"
+		r := &command.Recorder{Reply: func(c command.Call) (string, error) {
+			switch {
+			case c.Name == "git" && slices.Contains(c.Args, "--abbrev-ref"):
+				return fakeBranch, nil
+			case c.Name == "git" && c.Dir == "/operator":
+				return operatorVer, nil
+			case c.Name == "git" && slices.Contains(c.Args, "describe"):
+				return fakeVersion, nil
+			}
+			return "", nil
+		}}
+		cfg := fakeConfig(t, t.TempDir(), r)
+		cfg.Repos = []Repo{{Component: operator.ComponentName, Dir: "/operator", Branch: "release-v1.44"}}
+		// An image named apart from the repo shows whether the repo leaks in as an image.
+		cfg.Operator.Image = "tigera/operator"
+		got, err := Load(LocalLoader{Config: cfg})
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if want := fakeVersion + "-" + operatorVer; got.Hash != want {
+			t.Errorf("Hash = %q, want %q", got.Hash, want)
+		}
+		if want := operatorVer + "-" + fakeVersion; got.Operator.Version != want {
+			t.Errorf("Operator.Version = %q, want %q", got.Operator.Version, want)
+		}
+		imgs := got.Images()
+		if v := imgs["tigera/operator"].Version; v != got.Operator.Version {
+			t.Errorf("operator image version = %q, want the pinned operator's %q", v, got.Operator.Version)
+		}
+		if _, ok := imgs[operator.ComponentName]; ok {
+			t.Error("the operator repo is listed as an image")
+		}
+		if !strings.Contains(got.Note, "operator release-v1.44 branch") {
+			t.Errorf("Note does not name the operator branch: %q", got.Note)
+		}
+	})
 }
 
 // FileLoader reads a pin without touching a repository.
@@ -538,6 +578,13 @@ func TestLocalCheckFollowsRepos(t *testing.T) {
 		Hash:           fakeVersion + "-v0.0.1-1-gaaaaaaaaaaaa",
 		Components:     map[string]registry.Component{"extra": {Version: "v0.0.1-1-gaaaaaaaaaaaa"}},
 	}
+	opRepo := Repo{Component: operator.ComponentName, Dir: "/operator", Branch: "release-v1.44"}
+	// Pinned at an older operator version than the fake describe now gives.
+	withOperator := &Pin{
+		ProductVersion: fakeVersion,
+		Hash:           fakeVersion + "-v1.44.0-1-gaaaaaaaaaaaa",
+		Components:     map[string]registry.Component{operator.ComponentName: {Version: "v1.44.0-1-gaaaaaaaaaaaa"}},
+	}
 	for _, tc := range []struct {
 		name  string
 		pin   *Pin
@@ -548,6 +595,9 @@ func TestLocalCheckFollowsRepos(t *testing.T) {
 		{"repo added since", without, []Repo{repo}, false},
 		{"repo dropped since", with, nil, false},
 		{"same repo, since moved", with, []Repo{repo}, true},
+		{"operator repo added since", without, []Repo{opRepo}, false},
+		{"operator repo dropped since", withOperator, nil, false},
+		{"same operator repo, since moved", withOperator, []Repo{opRepo}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := fakeConfig(t, t.TempDir(), fakeRepo(fakeVersion))

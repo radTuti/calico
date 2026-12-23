@@ -27,6 +27,7 @@ import (
 	"github.com/projectcalico/calico/release/internal/defaults"
 	"github.com/projectcalico/calico/release/internal/github"
 	"github.com/projectcalico/calico/release/internal/images"
+	"github.com/projectcalico/calico/release/internal/operator"
 )
 
 var globalFlags = append([]cli.Flag{debugFlag}, append(ciFlags, slackFlags...)...)
@@ -298,22 +299,68 @@ var (
 
 // Operator flags are flags used to interact with Tigera operator repository
 var (
-	operatorBuildCommandFlags = []cli.Flag{
-		operatorRegistryFlag,
-		operatorFlag(envBuildOperator, envReleaseOperator),
+	operatorGitFlags = []cli.Flag{
+		operatorRemoteFlag, operatorOrgFlag, operatorRepoFlag,
+		operatorBranchFlag, operatorDevTagSuffixFlag,
 	}
-
-	operatorPublishCommandFlags = []cli.Flag{
-		operatorRegistryFlag,
+	operatorBuildCommandFlags = append(
+		slices.Clone(operatorGitFlags),
+		operatorRegistryFlag, operatorImageFlag,
+		operatorFlag(envBuildOperator, envReleaseOperator),
+	)
+	operatorPublishCommandFlags = append(
+		slices.Clone(operatorGitFlags),
+		operatorRegistryFlag, operatorImageFlag,
 		operatorFlag(envPublishOperator, envReleaseOperator),
+	)
+
+	operatorOrgFlag = &cli.StringFlag{
+		Name:     "operator-org",
+		Category: operatorCategory,
+		Usage:    "The GitHub organization of the operator repository",
+		Sources:  cli.NewValueSourceChain(cli.EnvVar("OPERATOR_ORGANIZATION"), defaults.MK(defaults.KeyOperatorOrganization)),
+		Value:    defaults.TigeraOrg,
+	}
+	operatorRepoFlag = &cli.StringFlag{
+		Name:     "operator-repo",
+		Category: operatorCategory,
+		Usage:    "The GitHub repository of the operator",
+		Sources:  cli.NewValueSourceChain(cli.EnvVar("OPERATOR_GIT_REPO"), defaults.MK(defaults.KeyOperatorGitRepo)),
+		Value:    operator.Repo,
+	}
+	operatorBranchFlag = &cli.StringFlag{
+		Name:     "operator-branch",
+		Category: operatorCategory,
+		Usage:    "The operator branch to build from",
+		Sources:  cli.NewValueSourceChain(cli.EnvVar("OPERATOR_BRANCH"), defaults.MK(defaults.KeyOperatorBranch)),
+	}
+	operatorDevTagSuffixFlag = &cli.StringFlag{
+		Name:     "operator-dev-tag-suffix",
+		Category: operatorCategory,
+		Usage:    "The dev tag suffix for the operator",
+		Sources:  cli.EnvVars("OPERATOR_DEV_TAG_SUFFIX"),
+		Value:    operator.DevTagSuffix,
+	}
+	operatorRemoteFlag = &cli.StringFlag{
+		Name:     "operator-remote",
+		Category: operatorCategory,
+		Usage:    "The remote for the operator repository",
+		Sources:  cli.EnvVars("OPERATOR_REMOTE"),
+		Value:    defaults.Builtin(defaults.KeyGitRemote),
 	}
 
 	// Container image flags
-	operatorRegistryFlag = &cli.StringSliceFlag{
+	operatorRegistryFlag = &cli.StringFlag{
 		Name:     "operator-registry",
 		Category: operatorCategory,
-		Usage:    "The registry to use for operator, repeat for multiple registries. If not set, the default registries will be used.",
-		Sources:  cli.EnvVars("OPERATOR_REGISTRY", "OPERATOR_REGISTRIES"),
+		Usage:    "The registry to use for operator. If not set, the default registry will be used.",
+		Sources:  cli.EnvVars("OPERATOR_REGISTRY"),
+	}
+	operatorImageFlag = &cli.StringFlag{
+		Name:     "operator-image",
+		Category: operatorCategory,
+		Usage:    "The operator's image path within its registry. If not set, the default image will be used.",
+		Sources:  cli.EnvVars("OPERATOR_IMAGE"),
 	}
 
 	operatorFlagName   = "operator"
@@ -445,6 +492,11 @@ func checkImageScanning(c *cli.Command) error {
 
 // Hashrelease specific flags.
 var (
+	standaloneHashreleaseFlags = append(
+		slices.Clone(operatorGitFlags),
+		hashreleaseFlag, releaseBranchPrefixFlag,
+		operatorRegistryFlag, operatorImageFlag,
+	)
 	hashreleaseFlag = &cli.BoolFlag{
 		Name:     "hashrelease",
 		Category: stepControlCategory,
@@ -521,13 +573,12 @@ const (
 	envReleaseNotes       = "RELEASE_NOTES"
 
 	// Publish-only.
-	envPublishGitRefLegacy  = "PUBLISH_GIT_TAG"
-	envPublishGitRef        = "PUBLISH_GIT_REF"
-	envReleaseGitRef        = "RELEASE_GIT_REF"
-	envCreateGithubRelease  = "CREATE_GITHUB_RELEASE"
-	envReleaseGithubCreate  = "RELEASE_GITHUB_CREATE"
-	envReleaseGithubPublish = "RELEASE_GITHUB_PUBLISH"
-	envPublishGithubRelease = "PUBLISH_GITHUB_RELEASE"
+	envPublishGitRefLegacy = "PUBLISH_GIT_TAG"
+	envPublishGitRef       = "PUBLISH_GIT_REF"
+	envReleaseGitRef       = "RELEASE_GIT_REF"
+	envCreateGithubRelease = "CREATE_GITHUB_RELEASE"
+	envReleaseGithubCreate = "RELEASE_GITHUB_CREATE"
+	envDraftGithubRelease  = "DRAFT_GITHUB_RELEASE"
 )
 
 var (
@@ -560,7 +611,7 @@ var (
 			helmIndexFlag(envHelmIndexLegacy, envPublishHelmIndex, envReleaseHelmIndex),
 			gitRefFlag,
 			githubReleaseFlag,
-			publishGithubReleaseFlag)
+			draftGithubReleaseFlag)
 	}
 
 	imagesFlag = func(value bool, envVars ...string) *cli.BoolWithInverseFlag {
@@ -698,11 +749,11 @@ var (
 		Sources:  cli.EnvVars(envPublishGitRefLegacy, envPublishGitRef, envReleaseGitRef),
 		Value:    true,
 	}
-	publishGithubReleaseFlag = &cli.BoolWithInverseFlag{
-		Name:     "publish-github-release",
+	draftGithubReleaseFlag = &cli.BoolWithInverseFlag{
+		Name:     "draft-github-release",
 		Category: stepControlCategory,
-		Usage:    "Publish the GitHub release; the inverse leaves it as a draft",
-		Sources:  cli.EnvVars(envPublishGithubRelease, envReleaseGithubPublish),
+		Usage:    "Leave the GitHub release as a draft; the inverse publishes it",
+		Sources:  cli.EnvVars(envDraftGithubRelease),
 		Value:    true,
 	}
 	githubReleaseFlag = &cli.BoolWithInverseFlag{

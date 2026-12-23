@@ -16,10 +16,12 @@ package main
 
 import (
 	"context"
+	"slices"
 
 	cli "github.com/urfave/cli/v3"
 
 	"github.com/projectcalico/calico/release/internal/charts"
+	"github.com/projectcalico/calico/release/internal/github"
 	"github.com/projectcalico/calico/release/internal/hashreleaseserver"
 	"github.com/projectcalico/calico/release/internal/manifests"
 	"github.com/projectcalico/calico/release/internal/registry"
@@ -36,14 +38,15 @@ func chartsCommand(cfg *Config) *cli.Command {
 	}
 }
 
-var chartsBuildFlags = []cli.Flag{
-	registryFlag, operatorRegistryFlag,
-	helmIndexFlag(envBuildHelmIndex), hashreleaseFlag, releaseBranchPrefixFlag,
-}
+var chartsBuildFlags = append(slices.Clone(standaloneHashreleaseFlags),
+	registryFlag, helmIndexFlag(envBuildHelmIndex))
 
 var chartsBuildAction = func(cfg *Config) func(context.Context, *cli.Command) error {
 	return func(_ context.Context, c *cli.Command) error {
 		configureLogging("charts-build.log")
+		if err := operatorRepo(cfg, c, github.ReuseClone).Clone(); err != nil {
+			return err
+		}
 		pin := oncePin(pinForBuild)
 		chart, err := pinnedChart(cfg, c, pin)
 		if err != nil {
@@ -87,7 +90,8 @@ var chartsPublishAction = func(cfg *Config) func(context.Context, *cli.Command) 
 		if err != nil {
 			return err
 		}
-		return charts.Publish(*chart, registries, records, confirm,
+		return charts.Publish(
+			*chart, registries, records, confirm,
 			charts.WithRunner(commandRunner),
 			charts.WithLogsDir(cfg.LogsDir),
 			charts.WithResolver(registryDigestResolver),
