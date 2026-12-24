@@ -135,8 +135,8 @@ func Published(o Operator, variants []Variant, recordsDir string, opts ...Publis
 
 const versionLabel = "version"
 
-// CanPublish checks the version label of each image a publish pushes: a tag
-// can name an image built for another version.
+// CanPublish checks each image's version label: a tag can name an image built
+// for another version.
 func CanPublish(o Operator, opts ...PublishOption) error {
 	s, err := newSettings(PublishStep, o, validatePublish, opts)
 	if err != nil {

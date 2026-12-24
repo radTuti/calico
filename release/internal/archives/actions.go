@@ -167,8 +167,7 @@ func BuildWindows(a Archive, opts ...WindowsOption) error {
 
 	vars := []string{env.Var(env.Version, s.Version)}
 	dir := filepath.Join(s.RepoRoot, windowsComponent)
-	// The install script is a file target with no prerequisites, so make skips
-	// it when one is already there and the stale version's script survives.
+	// make skips an existing script, so a stale version would survive.
 	if err := os.Remove(filepath.Join(dir, windowsScriptTarget)); err != nil && !os.IsNotExist(err) {
 		return s.Errorf("clearing stale %s: %w", windowsScriptTarget, err)
 	}

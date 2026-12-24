@@ -353,8 +353,6 @@ func TestBuildWindows(t *testing.T) {
 		}
 	})
 
-	// The install script is a file target with no prerequisites, so make skips it
-	// when one exists: a stale script must be cleared or the old version survives.
 	t.Run("clears a stale install script", func(t *testing.T) {
 		// The runner only writes the archive, so anything left is the stale file.
 		w, runner := windowsFixture(t, WindowsFileName(testVersion))
