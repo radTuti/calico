@@ -176,6 +176,43 @@ func TestOperatorFlags(t *testing.T) {
 		}
 	})
 
+	t.Run("a publish checks the images of the arches it is given", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			flags []cli.Flag
+		}{
+			{name: "release", flags: releasePublishFlags()},
+			{name: "hashrelease", flags: hashreleasePublishFlags()},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				o := operator.Operator{Dir: t.TempDir(), Version: "v1.44.0", Image: operator.Image, Registry: registry.DefaultOperatorRegistry}
+				r := &command.Recorder{Reply: func(command.Call) (string, error) { return "'" + o.Version + "'", nil }}
+				prev := commandRunner
+				commandRunner = r
+				t.Cleanup(func() { commandRunner = prev })
+
+				cmd := &cli.Command{
+					Flags: freshFlags(tc.flags),
+					Action: func(_ context.Context, c *cli.Command) error {
+						return operatorCanPublish(c, o)()
+					},
+				}
+				args := []string{"publish", "--architecture", "amd64", "--architecture", "arm64"}
+				if err := cmd.Run(context.Background(), args); err != nil {
+					t.Fatalf("run: %v", err)
+				}
+				var got []string
+				for _, c := range r.Calls() {
+					got = append(got, c.Args[len(c.Args)-1])
+				}
+				ref := o.Registry + "/" + o.Image + ":" + o.Version
+				if want := []string{ref + "-amd64", ref + "-arm64"}; !slices.Equal(got, want) {
+					t.Errorf("inspected %q, want %q", got, want)
+				}
+			})
+		}
+	})
+
 	t.Run("the image flag names the operator image", func(t *testing.T) {
 		for _, tc := range []struct {
 			name  string

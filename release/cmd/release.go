@@ -348,7 +348,9 @@ func operatorCanPublish(c *cli.Command, o operator.Operator) func() error {
 		return nil
 	}
 	return func() error {
-		return operator.CanPublish(o, operator.WithArches(c.StringSlice(archFlag.Name)...))
+		return operator.CanPublish(o,
+			operator.WithRunner(commandRunner),
+			operator.WithArches(c.StringSlice(archFlag.Name)...))
 	}
 }
 
@@ -368,6 +370,7 @@ func releasePublishFlags() []cli.Flag {
 	f = append(
 		f,
 		registryFlag,
+		archFlag,
 		imageReleaseDirsFlag,
 		helmRegistryFlag,
 		awsProfileFlag,
