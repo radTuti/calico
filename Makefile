@@ -103,7 +103,7 @@ check-dockerfiles:
 	./hack/check-dockerfiles.sh
 
 check-images-availability: bin/crane bin/yq
-	cd ./hack && RELEASE_BRANCH_PREFIX=$(RELEASE_BRANCH_PREFIX) ./check-images-availability.sh
+	cd ./hack && ./check-images-availability.sh
 
 check-language:
 	./hack/check-language.sh
@@ -127,7 +127,7 @@ check-ocp-no-crds:
 ## Render the helm charts and assert on the resulting Kubernetes objects.
 test-charts: bin/helm
 	$(DOCKER_GO_BUILD) sh -c 'PATH=$$PWD/bin::$$PATH go test -count=1 ./charts/test/...'
-	
+
 # yamllint is single-threaded, so the files are split across cores. Parsable
 # output keeps each problem on one line, so parallel runs can't garble it.
 YAML_LINT_CMD = find . -name .git -prune -o -type f \( -name "*.yaml" -o -name "*.yml" -o -name .yamllint \) -print0 | \
@@ -656,7 +656,7 @@ e2e-test-gateway-conformance:
 ###############################################################################
 # Release logic below
 ###############################################################################
-.PHONY: release release-publish create-release-branch release-test build-openstack publish-openstack release-notes
+.PHONY: release release-publish create-release-branch publish-openstack release-notes
 # Build the release tool.
 release/bin/release: $(shell find ./release -type f -name '*.go') metadata.mk
 	$(MAKE) -C release
@@ -689,21 +689,10 @@ release-publish: release/bin/release bin/gh bin/ghr bin/helm
 create-release-branch: release/bin/release
 	@release/bin/release branch cut
 
-# Test the release code
-release-test:
-	$(DOCKER_RUN) $(CALICO_BUILD) ginkgo -cover -r hack/release/pkg
-
-# Currently our openstack builds either build *or* build and publish,
-# hence why we have two separate jobs here that do almost the same thing.
-build-openstack: bin/yq
-	$(eval VERSION=$(shell bin/yq '.version' charts/calico/values.yaml))
-	$(info Building openstack packages for version $(VERSION))
-	$(MAKE) -C release/packaging release VERSION=$(VERSION)
-
+publish-openstack: RELEASE_VERSION = $(shell git tag -l --points-at HEAD | grep -Fx "$$(bin/yq '.version' charts/calico/values.yaml)" || git rev-parse --abbrev-ref HEAD)
 publish-openstack: bin/yq
-	$(eval VERSION=$(shell bin/yq '.version' charts/calico/values.yaml))
-	$(info Publishing openstack packages for version $(VERSION))
-	$(MAKE) -C release/packaging release-publish VERSION=$(VERSION)
+	$(info Publishing openstack packages for version $(RELEASE_VERSION))
+	$(MAKE) -C release/packaging release-publish VERSION=$(RELEASE_VERSION)
 
 ## Kicks semaphore job which syncs github released helm charts with helm index file
 .PHONY: helm-index
