@@ -64,11 +64,10 @@ func branchSubCommands(cfg *Config) []*cli.Command {
 					calico.WithMainBranch(c.String(mainBranchFlag.Name)),
 					calico.WithDevTagIdentifier(c.String(devTagSuffixFlag.Name)),
 					calico.WithValidation(c.Bool(validationFlag.Name)),
-					calico.WithPlanOptions(plan.Options{Local: c.Bool(localFlag.Name)}),
-					calico.WithBranchCutOptions(calico.CutOptions{
-						Plan:        c.Bool(planFlag.Name),
-						Skip:        skipSet(c.StringSlice(skipFlagName)),
-						BranchCheck: c.Bool(branchCheckFlagName),
+					calico.WithPlanOptions(plan.Options{
+						Preview: c.Bool(planFlag.Name),
+						Local:   c.Bool(localFlag.Name),
+						Skip:    skipSet(c.StringSlice(skipFlagName)),
 					}),
 				)
 				if err != nil {
