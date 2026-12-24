@@ -51,16 +51,11 @@ func Built(o Operator, variants []Variant, opts ...BuildOption) error {
 	}
 	var missing []string
 	for _, v := range variants {
-		tags, err := s.tags(v)
+		tags, err := s.builtTags(v)
 		if err != nil {
 			return err
 		}
-		amd64 := slices.ContainsFunc(tags, func(t tag) bool { return t.tag == s.Version+"-amd64" })
 		for _, t := range tags {
-			// Only an amd64 build gets the bare version tag.
-			if t.tag == s.Version && len(s.arches) > 0 && !amd64 {
-				continue
-			}
 			if _, err := s.Runner().Run("docker", []string{"image", "inspect", "--format", "{{.Id}}", t.ref()}); err != nil {
 				missing = append(missing, t.ref())
 			}
@@ -138,22 +133,31 @@ func Published(o Operator, variants []Variant, recordsDir string, opts ...Publis
 	return nil
 }
 
-// CanPublish checks the version label of the image a publish pushes: a tag
+const versionLabel = "version"
+
+// CanPublish checks the version label of each image a publish pushes: a tag
 // can name an image built for another version.
 func CanPublish(o Operator, opts ...PublishOption) error {
 	s, err := newSettings(PublishStep, o, validatePublish, opts)
 	if err != nil {
 		return err
 	}
-	img := fmt.Sprintf("%s/%s:%s", o.Registry, o.Image, o.Version)
-	out, err := s.Runner().Run("docker", []string{"inspect", `--format='{{ index .Config.Labels "org.opencontainers.image.version" }}'`, img})
+	tags, err := s.builtTags(Variant{})
 	if err != nil {
-		return s.Errorf("get version from operator image %s: %w", img, err)
+		return err
 	}
-	if !strings.Contains(out, o.Version) {
-		return s.Errorf("version does not match for image %s", img)
+	var errs []error
+	for _, t := range tags {
+		out, err := s.Runner().Run("docker", []string{"inspect", fmt.Sprintf(`--format='{{ index .Config.Labels %q }}'`, versionLabel), t.ref()})
+		if err != nil {
+			errs = append(errs, s.Errorf("get version from operator image %s: %w", t.ref(), err))
+			continue
+		}
+		if !strings.Contains(out, o.Version) {
+			errs = append(errs, s.Errorf("version does not match for image %s", t.ref()))
+		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // useRecordsDir reads the publish record, and writes one under writeStep when
@@ -381,6 +385,16 @@ func (s settings) tags(v Variant) ([]tag, error) {
 		out = append(out, tag{repo: repo, tag: s.Version + "-" + arch})
 	}
 	return out, nil
+}
+
+// builtTags are the tags a build leaves on this machine. The bare version tag
+// is a manifest list, which exists only once pushed.
+func (s settings) builtTags(v Variant) ([]tag, error) {
+	tags, err := s.tags(v)
+	if err != nil || len(s.arches) == 0 {
+		return tags, err
+	}
+	return slices.DeleteFunc(tags, func(t tag) bool { return t.tag == s.Version }), nil
 }
 
 func (s settings) releaseRef(v Variant) string {

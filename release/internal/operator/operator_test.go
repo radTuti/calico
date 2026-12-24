@@ -993,17 +993,16 @@ func TestBuilt(t *testing.T) {
 		wantErr string
 	}{
 		{
-			name:   "checks every variant's per-arch and bare tags",
+			name:   "checks every variant's per-arch tags",
 			arches: []string{"amd64", "arm64"},
 			want: []string{
-				"quay.io/a/operator-alt:v1.44.0", "quay.io/a/operator-alt:v1.44.0-amd64", "quay.io/a/operator-alt:v1.44.0-arm64",
-				"quay.io/a/operator:v1.44.0", "quay.io/a/operator:v1.44.0-amd64", "quay.io/a/operator:v1.44.0-arm64",
+				"quay.io/a/operator-alt:v1.44.0-amd64", "quay.io/a/operator-alt:v1.44.0-arm64",
+				"quay.io/a/operator:v1.44.0-amd64", "quay.io/a/operator:v1.44.0-arm64",
 			},
 		},
 		{
-			name:   "skips the bare tag without amd64",
-			arches: []string{"arm64"},
-			want:   []string{"quay.io/a/operator-alt:v1.44.0-arm64", "quay.io/a/operator:v1.44.0-arm64"},
+			name: "checks the bare tag when no arch is named",
+			want: []string{"quay.io/a/operator-alt:v1.44.0", "quay.io/a/operator:v1.44.0"},
 		},
 		{
 			name:    "names a missing image",
@@ -1114,25 +1113,66 @@ func TestMetadata(t *testing.T) {
 
 func TestCanPublish(t *testing.T) {
 	o := shortOperator()
+	ref := o.Registry + "/" + o.Image + ":" + o.Version
+	good := "'" + o.Version + "'"
+	missing := errors.New("no such image")
 	for _, tc := range []struct {
 		name    string
-		label   string
-		err     error
-		wantErr bool
+		arches  []string
+		labels  map[string]string
+		want    []string
+		wantErr string
 	}{
-		{name: "the image reports the published version", label: "'" + o.Version + "'"},
-		{name: "the image reports another version", label: "'v1.41.0'", wantErr: true},
-		{name: "the image is missing", err: errors.New("no such image"), wantErr: true},
+		{
+			name:   "every arch reports the published version",
+			arches: []string{"amd64", "arm64"},
+			labels: map[string]string{ref + "-amd64": good, ref + "-arm64": good},
+			want:   []string{ref + "-amd64", ref + "-arm64"},
+		},
+		{
+			name:    "one arch reports another version",
+			arches:  []string{"amd64", "arm64"},
+			labels:  map[string]string{ref + "-amd64": good, ref + "-arm64": "'v1.41.0'"},
+			want:    []string{ref + "-amd64", ref + "-arm64"},
+			wantErr: "version does not match for image " + ref + "-arm64",
+		},
+		{
+			name:    "one arch is missing",
+			arches:  []string{"amd64", "arm64"},
+			labels:  map[string]string{ref + "-arm64": good},
+			want:    []string{ref + "-amd64", ref + "-arm64"},
+			wantErr: "get version from operator image " + ref + "-amd64",
+		},
+		{
+			name:   "no arch named checks the bare tag",
+			labels: map[string]string{ref: good},
+			want:   []string{ref},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := &command.Recorder{Reply: func(command.Call) (string, error) { return tc.label, tc.err }}
-			if err := CanPublish(o, WithRunner(f)); (err != nil) != tc.wantErr {
-				t.Errorf("CanPublish() = %v, want error %v", err, tc.wantErr)
+			f := &command.Recorder{Reply: func(c command.Call) (string, error) {
+				label, ok := tc.labels[c.Args[len(c.Args)-1]]
+				if !ok {
+					return "", missing
+				}
+				return label, nil
+			}}
+			err := CanPublish(o, WithRunner(f), WithArches(tc.arches...))
+			var got []string
+			for _, c := range f.Calls() {
+				got = append(got, c.Args[len(c.Args)-1])
 			}
-			calls := f.Calls()
-			want := o.Registry + "/" + o.Image + ":" + o.Version
-			if len(calls) != 1 || calls[0].Name != "docker" || calls[0].Args[len(calls[0].Args)-1] != want {
-				t.Errorf("calls = %v, want one docker inspect of %s", calls, want)
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("inspected (-want +got):\n%s", diff)
+			}
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Errorf("CanPublish() = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("CanPublish() = %v, want it to contain %q", err, tc.wantErr)
 			}
 		})
 	}

@@ -347,7 +347,9 @@ func operatorCanPublish(c *cli.Command, o operator.Operator) func() error {
 	if !c.Bool(operatorFlagName) || !c.Bool(validationFlag.Name) {
 		return nil
 	}
-	return func() error { return operator.CanPublish(o) }
+	return func() error {
+		return operator.CanPublish(o, operator.WithArches(c.StringSlice(archFlag.Name)...))
+	}
 }
 
 func operatorPublish(c *cli.Command, o operator.Operator, variants []operator.Variant, hashrelease bool, recordsDir, logsDir string) func() error {
