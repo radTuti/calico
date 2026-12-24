@@ -697,6 +697,9 @@ func (r *CalicoManager) PreHashreleaseValidate() error {
 		if _, ok := branch.ParseReleaseBranch(r.releaseBranchPrefix, name); !ok && name != defaults.Branch {
 			return fmt.Errorf("calico checkout is not on a release branch")
 		}
+		if name == defaults.Branch {
+			return r.requireDevTag(name)
+		}
 		return nil
 	}); err != nil {
 		errStack = errors.Join(errStack, err)
@@ -709,6 +712,27 @@ func (r *CalicoManager) PreHashreleaseValidate() error {
 		errStack = errors.Join(errStack, fmt.Errorf("there are uncommitted changes in the repository, please commit or stash them before building the hashrelease"))
 	}
 	return errStack
+}
+
+// requireDevTag requires name's newest dev tag to stand for the version in its
+// chart values. Between the two, a build would be named for the wrong release.
+func (r *CalicoManager) requireDevTag(name string) error {
+	ver, _, err := version.DetermineVersion(charts.VersionSourceDirs(r.repoRoot))
+	if err != nil {
+		return err
+	}
+	tag, err := command.Git(r.runner).In(r.repoRoot).LatestTag("HEAD")
+	if err != nil {
+		return fmt.Errorf("determining %s dev tag: %w", name, err)
+	}
+	tagged, err := version.DevTagVersion(tag, r.devTagIdentifier)
+	if err != nil {
+		return fmt.Errorf("newest tag on %s: %w", name, err)
+	}
+	if tagged.String() != ver.String() {
+		return fmt.Errorf("%s is at %s, but its newest dev tag is %s; run the branch cut again to tag it", name, ver, tag)
+	}
+	return nil
 }
 
 func (r *CalicoManager) checkBranch(check func() error) error {
