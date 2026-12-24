@@ -18,19 +18,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 
-	"github.com/google/go-containerregistry/pkg/name"
-
-	"github.com/projectcalico/calico/release/internal/branch"
 	"github.com/projectcalico/calico/release/internal/command"
-	"github.com/projectcalico/calico/release/internal/defaults"
 	"github.com/projectcalico/calico/release/internal/fsutil"
-	"github.com/projectcalico/calico/release/internal/registry"
 	"github.com/projectcalico/calico/release/internal/steps"
-	"github.com/projectcalico/calico/release/internal/version"
 	"github.com/projectcalico/calico/release/internal/yamledit"
 )
 
@@ -210,79 +203,4 @@ func applyTo(opt any, s *settings) error {
 	default:
 		return fmt.Errorf("unknown option type %T", opt)
 	}
-}
-
-// Images are matched by name alone, since a release rewrites their registry and org.
-var (
-	productImage     = "calico"
-	productManifest  = "ocp/02-tigera-operator.yaml"
-	operatorManifest = "tigera-operator.yaml"
-)
-
-// branchTagError means an image carries a release branch's name, as it does
-// until that branch's first release.
-type branchTagError struct {
-	image, manifest, stream string
-}
-
-func (e *branchTagError) Error() string {
-	return fmt.Sprintf("%s in manifest %s is tagged with a release branch name", e.image, e.manifest)
-}
-
-// Versions returns the product and operator versions the manifests in the tree
-// are at. Before a branch's first release, both come from its cut's dev tag.
-func Versions(r command.CommandRunner, repoRoot string) (version.Version, version.Version, error) {
-	productVersion, err := versionFromManifest(repoRoot, productManifest, productImage)
-	var branchTag *branchTagError
-	if errors.As(err, &branchTag) {
-		desc, err := command.Git(r).In(repoRoot).Version(true)
-		if err != nil {
-			return version.Version{}, version.Version{}, fmt.Errorf("git version: %w", err)
-		}
-		gitVer, err := version.New(desc)
-		if err != nil {
-			return version.Version{}, version.Version{}, fmt.Errorf("no version tag found from %q, tags may need fetching: %w", desc, err)
-		}
-		first, err := version.DetermineReleaseVersion(gitVer, defaults.DevTagSuffix())
-		if err != nil {
-			return version.Version{}, version.Version{}, fmt.Errorf("first release from %s: %w", gitVer, err)
-		}
-		// A dev tag from another stream means this branch's own cut tag is missing.
-		if want := strings.Split(branchTag.stream, "-")[0]; first.PrimaryStream() != want {
-			return version.Version{}, version.Version{}, fmt.Errorf("dev tag %s is not on the %s stream", desc, want)
-		}
-		return first, first, nil
-	}
-	if err != nil {
-		return version.Version{}, version.Version{}, err
-	}
-	operatorVersion, err := versionFromManifest(repoRoot, operatorManifest, registry.OperatorImage)
-	if err != nil {
-		return version.Version{}, version.Version{}, err
-	}
-	return productVersion, operatorVersion, nil
-}
-
-func versionFromManifest(repoRoot, manifest, imgMatch string) (version.Version, error) {
-	imgs, err := yamledit.Read(filepath.Join(Dir(repoRoot), manifest), imageKey)
-	if err != nil {
-		return version.Version{}, fmt.Errorf("read %s image from manifest %s: %w", imgMatch, manifest, err)
-	}
-	for _, i := range imgs {
-		tag, err := name.NewTag(i)
-		if err != nil || path.Base(tag.RepositoryStr()) != imgMatch {
-			continue
-		}
-		ver := tag.TagStr()
-		if stream, ok := branch.ParseReleaseBranch(defaults.ReleaseBranchPrefix(), ver); ok {
-			return version.Version{}, &branchTagError{image: i, manifest: manifest, stream: stream}
-		}
-		// On the default branch the image is tagged "master", which is not a
-		// valid semver; treat it as the v0.0.0 dev version.
-		if ver == defaults.Branch {
-			ver = "v0.0.0"
-		}
-		return version.New(ver)
-	}
-	return version.Version{}, fmt.Errorf("no images matching %s in manifest %s", imgMatch, manifest)
 }
