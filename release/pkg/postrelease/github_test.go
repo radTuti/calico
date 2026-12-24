@@ -29,6 +29,7 @@ func releaseAssets() []string {
 		outputs.SumsFileName,
 		manifests.OCPBundleFileName,
 		archives.WindowsFileName(releaseVersion),
+		archives.WindowsScript,
 		archives.ArchiveFileName(archives.Archive{Version: releaseVersion}),
 	}
 	for _, arch := range linuxArches {
