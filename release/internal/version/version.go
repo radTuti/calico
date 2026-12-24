@@ -15,7 +15,10 @@
 package version
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -25,6 +28,7 @@ import (
 
 	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/defaults"
+	"github.com/projectcalico/calico/release/internal/yamledit"
 )
 
 var (
@@ -182,6 +186,41 @@ func HasDevTag(v Version, devTagSuffix string) (bool, error) {
 		return false, fmt.Errorf("failed to compile dev tag regex: %w", err)
 	}
 	return re.MatchString(v.String()), nil
+}
+
+// DetermineVersion returns the versions the branch releases next, as its chart
+// values name them. A calicoDir with no chart is not checked.
+func DetermineVersion(calicoDir, operatorDir string) (product, operator Version, err error) {
+	if product, err = chartVersion(operatorDir, "calicoctl.tag"); err != nil {
+		return Version{}, Version{}, err
+	}
+	if operator, err = chartVersion(operatorDir, "tigeraOperator.version"); err != nil {
+		return Version{}, Version{}, err
+	}
+	calico, err := chartVersion(calicoDir, "version")
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return Version{}, Version{}, err
+	}
+	if err == nil && calico.String() != product.String() {
+		return Version{}, Version{}, fmt.Errorf("the charts name two versions: %s in %s, %s in %s", calico, calicoDir, product, operatorDir)
+	}
+	return product, operator, nil
+}
+
+func chartVersion(dir, key string) (Version, error) {
+	path := filepath.Join(dir, "values.yaml")
+	values, err := yamledit.Read(path, key)
+	if err != nil {
+		return Version{}, fmt.Errorf("%s: %w", key, err)
+	}
+	if len(values) != 1 {
+		return Version{}, fmt.Errorf("%s has %d values for %s, want one", path, len(values), key)
+	}
+	v, err := New(values[0])
+	if err != nil {
+		return Version{}, fmt.Errorf("%s in %s: %w", key, path, err)
+	}
+	return v, nil
 }
 
 // DetermineReleaseVersion uses historical clues to figure out the next semver

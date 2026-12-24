@@ -15,6 +15,8 @@
 package version
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -198,6 +200,60 @@ func TestHasDevTag(t *testing.T) {
 			}
 			if got != tc.want {
 				t.Errorf("HasDevTag(%q, %q) = %v, want %v", tc.version, tc.suffix, got, tc.want)
+			}
+		})
+	}
+}
+
+// writeCharts writes a calico and an operator chart with the given values, and
+// returns their directories. A chart with no values is left out.
+func writeCharts(t testing.TB, root, calico, operator string) (calicoDir, operatorDir string) {
+	t.Helper()
+	calicoDir, operatorDir = filepath.Join(root, "charts", "calico"), filepath.Join(root, "charts", "operator")
+	for dir, values := range map[string]string{calicoDir: calico, operatorDir: operator} {
+		if values == "" {
+			continue
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "values.yaml"), []byte(values), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return calicoDir, operatorDir
+}
+
+func operatorValues(product, operator string) string {
+	return "tigeraOperator:\n  version: " + operator + "\ncalicoctl:\n  tag: " + product + "\n"
+}
+
+func TestDetermineVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		calico, operator string
+		wantErr          string
+	}{
+		{name: "both charts", calico: "version: v3.30.1\n", operator: operatorValues("v3.30.1", "v1.38.2")},
+		{name: "no calico chart", operator: operatorValues("v3.30.1", "v1.38.2")},
+		{name: "no operator chart", calico: "version: v3.30.1\n", wantErr: "reading"},
+		{name: "charts that disagree", calico: "version: v3.30.2\n", operator: operatorValues("v3.30.1", "v1.38.2"), wantErr: "the charts name two versions"},
+		{name: "a branch name", operator: operatorValues("release-v3.30", "v1.38.2"), wantErr: "calicoctl.tag"},
+		{name: "a missing key", operator: "calicoctl:\n  tag: v3.30.1\n", wantErr: "tigeraOperator.version"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			product, operator, err := DetermineVersion(writeCharts(t, t.TempDir(), tc.calico, tc.operator))
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Errorf("DetermineVersion() error = %v, want one containing %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if product.String() != "v3.30.1" || operator.String() != "v1.38.2" {
+				t.Errorf("DetermineVersion() = %s, %s, want v3.30.1, v1.38.2", product, operator)
 			}
 		})
 	}
