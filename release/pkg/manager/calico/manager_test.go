@@ -1189,18 +1189,6 @@ func TestRequireOnMainBranch(t *testing.T) {
 	}
 }
 
-// A release-branch look-alike would publish into that release's stream.
-// envForDir returns the environment of the first recorded make call in a
-// component directory.
-func (f *fakeRunner) envForDir(dir string) []string {
-	for _, c := range f.Calls() {
-		if strings.Contains(dirKey(c), dir) {
-			return c.Env
-		}
-	}
-	return nil
-}
-
 // logPathsForDir returns the log paths of every recorded make call in a
 // component directory.
 func (f *fakeRunner) logPathsForDir(dir string) []string {
@@ -1505,10 +1493,10 @@ func TestPublishContainerImagesConfirms(t *testing.T) {
 	if err := m.publishContainerImages(); err != nil {
 		t.Fatalf("publishContainerImages: %v", err)
 	}
-	if !f.ran(root + "/cmd/calico $ make " + imagePublishTarget) {
-		t.Errorf("publish did not run %s in cmd/calico, calls: %v", imagePublishTarget, f.calls())
+	if !f.ran(root + "/node $ make " + imagePublishTarget) {
+		t.Errorf("publish did not run %s in node, calls: %v", imagePublishTarget, f.calls())
 	}
-	env := f.envForDir(root + "/cmd/calico ")
+	env := f.envFor(root + "/node $ make " + imagePublishTarget)
 	if !slices.Contains(env, "CONFIRM=true") {
 		t.Error("publish env missing CONFIRM=true")
 	}
@@ -1554,7 +1542,7 @@ func TestResolveContainerImages(t *testing.T) {
 
 	t.Run("a missing image fails after the rest are recorded", func(t *testing.T) {
 		m := withoutImages(t, newFakeRunner())
-		missing := registry.DefaultProductRegistry + "/calico:" + m.calicoVersion.String()
+		missing := registry.DefaultProductRegistry + "/node:" + m.calicoVersion.String()
 		m.resolveDigest = func(image string) (string, bool, error) {
 			if image == missing {
 				return "", false, nil
@@ -1573,7 +1561,7 @@ func TestResolveContainerImages(t *testing.T) {
 	t.Run("a dry run lets a missing image pass", func(t *testing.T) {
 		m := withoutImages(t, newFakeRunner())
 		m.planOptions.Local = true
-		missing := registry.DefaultProductRegistry + "/calico:" + m.calicoVersion.String()
+		missing := registry.DefaultProductRegistry + "/node:" + m.calicoVersion.String()
 		m.resolveDigest = func(image string) (string, bool, error) {
 			if image == missing {
 				return "", false, nil
@@ -2047,14 +2035,14 @@ func TestPublishBranchTag(t *testing.T) {
 					t.Fatalf("publishContainerImages() unexpected error: %v", err)
 				}
 
-				if got := f.ran(root + "/cmd/calico $ make " + imagePublishTarget); got != tt.wantPublish {
+				if got := f.ran(root + "/node $ make " + imagePublishTarget); got != tt.wantPublish {
 					t.Errorf("%s ran = %v, want %v (calls: %v)", imagePublishTarget, got, tt.wantPublish, f.calls())
 				}
-				if got := f.ran(root + "/cmd/calico $ make " + branchTagTarget); got != tt.wantBranchTag {
+				if got := f.ran(root + "/node $ make " + branchTagTarget); got != tt.wantBranchTag {
 					t.Errorf("branch tag publish ran = %v, want %v (calls: %v)", got, tt.wantBranchTag, f.calls())
 				}
 				if tt.wantBranchTag {
-					if got := f.envFor(root + "/cmd/calico $ make " + branchTagTarget); !slices.Contains(got, "IMAGETAG="+tt.wantTag) {
+					if got := f.envFor(root + "/node $ make " + branchTagTarget); !slices.Contains(got, "IMAGETAG="+tt.wantTag) {
 						t.Errorf("branch tag env = %v, want IMAGETAG=%s", got, tt.wantTag)
 					}
 				}
@@ -2071,7 +2059,7 @@ func TestPublishBranchTag(t *testing.T) {
 		if err := r.publishContainerImages(); err != nil {
 			t.Fatalf("publishContainerImages: %v", err)
 		}
-		if got := root + "/cmd/calico $ make " + branchTagTarget; f.ran(got) {
+		if got := root + "/node $ make " + branchTagTarget; f.ran(got) {
 			t.Errorf("ran %q for a registry outside the default (calls: %v)", got, f.calls())
 		}
 	})
@@ -2111,7 +2099,7 @@ func TestPublishBranchTag(t *testing.T) {
 		if got := root + "/cni-plugin $ make " + windowsBranchTagTarget; f.ran(got) {
 			t.Errorf("ran %q with no windows dirs (calls: %v)", got, f.calls())
 		}
-		if got := root + "/cmd/calico $ make " + branchTagTarget; !f.ran(got) {
+		if got := root + "/node $ make " + branchTagTarget; !f.ran(got) {
 			t.Errorf("did not run %q, ran: %v", got, f.calls())
 		}
 	})

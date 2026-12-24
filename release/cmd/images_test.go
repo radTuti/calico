@@ -55,10 +55,10 @@ func TestImagesPublishLocalIsDryRun(t *testing.T) {
 	r := runImages(t, fakeRepo(t, "v3.30.0"),
 		"publish", "--local", "--registry", "quay.io/calico", "--no-image-scan")
 
-	if !r.ran("cmd/calico", "release-publish") {
-		t.Fatalf("no release-publish for cmd/calico, ran: %v", r.args())
+	if !r.ran("/node", "release-publish") {
+		t.Fatalf("no release-publish for node, ran: %v", r.args())
 	}
-	env := r.envFor("cmd/calico", "release-publish")
+	env := r.envFor("/node", "release-publish")
 	if !slices.Contains(env, "DRYRUN=true") {
 		t.Error("publish --local did not latch DRYRUN=true")
 	}
@@ -75,7 +75,7 @@ func TestImagesPublishLatchesConfirm(t *testing.T) {
 	r := runImages(t, fakeRepo(t, "v3.30.0"),
 		"publish", "--registry", "quay.io/calico", "--no-image-scan")
 
-	env := r.envFor("cmd/calico", "release-publish")
+	env := r.envFor("/node", "release-publish")
 	if !slices.Contains(env, "CONFIRM=true") {
 		t.Error("publish did not latch CONFIRM=true")
 	}
