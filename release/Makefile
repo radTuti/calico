@@ -39,7 +39,7 @@ UT_RUN             := $(DOCKER_GO_BUILD) $(NO_GIT_DIR) $(GOTESTSUM)
 FV_RUN             = $(if $(DOCKER_GO_BUILD),$(DOCKER_RUN) $(FV_IMAGE)) $(NO_GIT_DIR) $(GOTESTSUM)
 
 # Each test layer runs only the relevant tests for that layer.
-UNIT_TEST_PACKAGES := $(patsubst %/,%,$(sort $(dir $(shell find . -name '*.go' -not -path './pkg/postrelease/*'))))
+UNIT_TEST_PACKAGES := $(patsubst %/,%,$(sort $(dir $(shell find . -name '*.go' -not -path './pkg/postrelease/*' -not -path './tmp/*'))))
 FV_TEST_PACKAGES   := $(patsubst %/,%,$(sort $(dir $(shell find . -name '*_fv_test.go'))))
 
 # FV Images and required tools for functional verification tests
