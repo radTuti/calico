@@ -246,7 +246,12 @@ func (s settings) run(target string, v Variant, hashrelease bool) error {
 
 // The variant's env goes last so an inherited value cannot pick the variant.
 func (s settings) variantEnv(v Variant, hashrelease bool) ([]string, error) {
-	product, err := productEnv(s.Operator)
+	o := s.Operator
+	if !hashrelease {
+		// The operator's release tool rejects a product registry on a release.
+		o.Product.Registry = ""
+	}
+	product, err := productEnv(o)
 	if err != nil {
 		return nil, s.Errorf("%w", err)
 	}

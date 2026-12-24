@@ -271,7 +271,11 @@ func TestProductEnv(t *testing.T) {
 				if len(f.Calls()) != 1 {
 					t.Fatalf("len = %d, want 1", len(f.Calls()))
 				}
-				want, err := productEnv(testOperator())
+				o := testOperator()
+				if !hashrelease {
+					o.Product.Registry = ""
+				}
+				want, err := productEnv(o)
 				if err != nil {
 					t.Fatalf("productEnv: %v", err)
 				}
@@ -314,6 +318,37 @@ func TestProductEnv(t *testing.T) {
 				for _, dropped := range []string{"CALICO_VERSION", "CALICO_REGISTRY", "CALICO_IMAGE_PATH"} {
 					if got, ok := envValue(f.Calls()[0].Env, dropped); ok {
 						t.Errorf("%s = %q, want it dropped by the replacement", dropped, got)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("a release leaves out the product registry", func(t *testing.T) {
+		all, err := productEnv(testOperator())
+		if err != nil {
+			t.Fatalf("productEnv: %v", err)
+		}
+		o := testOperator()
+		o.Product.Registry = ""
+		kept, err := productEnv(o)
+		if err != nil {
+			t.Fatalf("productEnv: %v", err)
+		}
+		fromRegistry := slices.DeleteFunc(all, func(e string) bool { return slices.Contains(kept, e) })
+		if len(fromRegistry) == 0 {
+			t.Fatal("productEnv named nothing from the registry")
+		}
+		for _, tc := range verbs() {
+			t.Run(tc.name, func(t *testing.T) {
+				f := &command.Recorder{}
+				if err := tc.run(testOperator(), f); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				for _, e := range fromRegistry {
+					name, _, _ := strings.Cut(e, "=")
+					if got, ok := envValue(f.Calls()[0].Env, name); ok {
+						t.Errorf("%s = %q, want it unset", name, got)
 					}
 				}
 			})
@@ -391,7 +426,7 @@ func TestProductEnv(t *testing.T) {
 	// twice would take whichever value came later.
 	t.Run("names each variable once", func(t *testing.T) {
 		f := &command.Recorder{}
-		if err := Build(testOperator(), oneVariant(), false, WithRunner(f), WithValidation(false)); err != nil {
+		if err := Build(testOperator(), oneVariant(), true, WithRunner(f), WithValidation(false)); err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 
