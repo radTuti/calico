@@ -199,12 +199,12 @@ dnsConfig: {}
 
 # Image and registry configuration for the tigera/operator pod.
 tigeraOperator:
-  image: calico/operator
-  version: v3.35.0
-  registry: quay.io
+  image: operator
+  version: v3.36.0
+  registry: quay.io/calico
 calicoctl:
   image: quay.io/calico/calico
-  tag: v3.35.0
+  tag: v3.36.0
 
 # Optionally configure the host and port used to access the Kubernetes API server.
 kubernetesServiceEndpoint:
