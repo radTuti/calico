@@ -523,6 +523,7 @@ var hashreleaseValidateAction = func(cfg *Config) func(_ context.Context, c *cli
 			Images:           imagesToCheck(pin.Images(), pin.ProductVersion, op),
 			Registries:       []string{pin.ProductRegistry},
 			OperatorRegistry: pin.Operator.Registry,
+			OperatorImage:    pin.Operator.Image,
 			DownloadURL:      site,
 			SkipCharts:       !c.Bool(helmChartsFlagName),
 		}

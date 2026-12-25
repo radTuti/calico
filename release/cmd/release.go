@@ -436,6 +436,7 @@ var releaseValidationAction = func(cfg *Config) func(ctx context.Context, c *cli
 			Images:           imgs,
 			Registries:       regs,
 			OperatorRegistry: operatorRegistry(c),
+			OperatorImage:    operatorImage(c),
 			HelmRegistries:   helmRegs,
 			ChartIndexURL:    charts.DefaultRepoURL,
 		})

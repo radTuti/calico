@@ -16,6 +16,8 @@ package main
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -79,6 +81,45 @@ func TestOperatorSteps(t *testing.T) {
 			}
 			if (canPublish != nil) != tc.wantCheck {
 				t.Errorf("publish check on = %v, want %v", canPublish != nil, tc.wantCheck)
+			}
+		})
+	}
+}
+
+func TestReleaseValidate(t *testing.T) {
+	root := fakeRepo(t, "v3.30.0")
+	manifest := filepath.Join(root, "manifests", "tigera-operator.yaml")
+	if err := os.WriteFile(manifest, []byte("          image: quay.io/tigera/operator:v1.38.0\n"), 0o644); err != nil {
+		t.Fatalf("write operator manifest: %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{
+			name: "checks the default operator image",
+			want: []string{"-operator-version=v1.38.0", "-operator-registry=quay.io", "-operator-image=tigera/operator"},
+		},
+		{
+			name: "checks the operator image it is given",
+			args: []string{"--operator-registry", "example.com", "--operator-image", "mine/operator"},
+			want: []string{"-operator-version=v1.38.0", "-operator-registry=example.com", "-operator-image=mine/operator"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newFakeRunner()
+			prev := commandRunner
+			commandRunner = r
+			t.Cleanup(func() { commandRunner = prev })
+
+			cmd := releaseValidationSubCommand(&Config{RepoRootDir: root})
+			cmd.Flags = freshFlags(cmd.Flags)
+			if err := cmd.Run(context.Background(), append([]string{"validate"}, tc.args...)); err != nil {
+				t.Fatalf("validate: %v", err)
+			}
+			if !r.ranExactly(tc.want...) {
+				t.Errorf("want %v, ran: %v", tc.want, r.args())
 			}
 		})
 	}

@@ -287,7 +287,7 @@ type postreleaseChecks struct {
 	HelmRelease                                                   string
 	Org, Repo, Remote                                             string
 	Images, Registries, HelmRegistries                            []string
-	OperatorRegistry                                              string
+	OperatorRegistry, OperatorImage                               string
 	DownloadURL, ChartIndexURL                                    string
 	SkipImages, SkipOperator, SkipCharts                          bool
 }
@@ -298,7 +298,7 @@ func (p postreleaseChecks) args() ([]string, error) {
 		return nil, fmt.Errorf("no images to check")
 	}
 	if slices.Contains(p.Images, registry.OperatorImage) {
-		return nil, fmt.Errorf("image list includes %s, which the checks take from -operator-registry", registry.OperatorImage)
+		return nil, fmt.Errorf("image list includes %s, which the checks take from -operator-registry and -operator-image", registry.OperatorImage)
 	}
 	args := []string{
 		"--format=testname",
@@ -315,6 +315,7 @@ func (p postreleaseChecks) args() ([]string, error) {
 		"-github-repo-remote=" + p.Remote,
 		"-images=" + strings.Join(p.Images, ","),
 		"-operator-registry=" + p.OperatorRegistry,
+		"-operator-image=" + p.OperatorImage,
 		"-download-url=" + p.DownloadURL,
 		"-chart-index-url=" + p.ChartIndexURL,
 		fmt.Sprintf("-skip-images=%t", p.SkipImages),
