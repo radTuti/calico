@@ -164,9 +164,10 @@ You need them for the steps you run yourself.
 ### 2. Build and publish
 
 1. **Run (Manual):** in CI, find the head commit of `build-vX.Y.Z`. Confirm its
-   tests passed. Then start the official release job on it ("Publish official
-   release"). The job runs `make release`, `make release-publish`,
-   `make publish-openstack`, then `make postrelease-checks`.
+   tests passed. Then open the commit's `calico` run on ArgoCI and start its
+   `publish-release` promotion. The job runs `make release`,
+   `make release-publish`, `make publish-openstack`, then
+   `make postrelease-checks`.
 
    The GitHub release stays a draft and the operator is not out yet. So these
    checks skip the operator, the release assets, and the files downloaded from
@@ -219,6 +220,16 @@ The operator is released from its own repository. Its release PR needs the
 
    **Check:** `gh release view vX.Y.Z -R projectcalico/calico` shows a published
    release.
+2. **Run (Manual):** update the Helm chart index using the helm indexer from the
+   `release-tools` project. It adds the charts of every published release.
+   It also runs weekly on CI, but the post-release job needs the new entry.
+
+   **Check:** this prints `vX.Y.Z`.
+
+   ```sh
+   curl -s https://docs.tigera.io/calico/charts/index.yaml \
+     | grep -ow 'vX.Y.Z' | head -1
+   ```
 
 ### 5. Merge the release PR
 
@@ -240,8 +251,9 @@ The operator is released from its own repository. Its release PR needs the
 
 ### After the release
 
-1. **Run (Manual):** start the post-release job on `release-vX.Y`. It runs every
-   check, including the ones the release job skipped.
+1. **Run (Manual):** open the latest `calico` run of `release-vX.Y` on ArgoCI and
+   start its `post-release` promotion. It runs every check, including the ones
+   the release job skipped.
 
    **Check:** the post-release checks passed.
 2. **Run (Manual):** start e2e tests against the released version.
