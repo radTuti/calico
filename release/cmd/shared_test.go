@@ -406,6 +406,7 @@ func TestPostreleaseChecksArgs(t *testing.T) {
 		Action:           "release",
 		RepoRoot:         "/repo",
 		HelmRelease:      "1",
+		OperatorVersion:  "v1.38.0",
 		Images:           []string{"node", "cni"},
 		Registries:       []string{"quay.io/calico", "docker.io/calico"},
 		OperatorRegistry: "quay.io",
@@ -428,7 +429,7 @@ func TestPostreleaseChecksArgs(t *testing.T) {
 		if err != nil {
 			t.Fatalf("args: %v", err)
 		}
-		for _, want := range []string{"-action=release", "-repo-root=/repo", "-helm-release=1", "-images=node,cni", "-registry=example.com/custom", "-operator-registry=quay.io", "-operator-image=tigera/operator", "-helm-registry=quay.io/calico/charts"} {
+		for _, want := range []string{"-action=release", "-repo-root=/repo", "-helm-release=1", "-images=node,cni", "-registry=example.com/custom", "-operator-version=v1.38.0", "-operator-registry=quay.io", "-operator-image=tigera/operator", "-helm-registry=quay.io/calico/charts"} {
 			if !slices.Contains(args, want) {
 				t.Errorf("args %v: missing %s", args, want)
 			}
