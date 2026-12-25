@@ -75,7 +75,7 @@ func TestMain(m *testing.M) {
 	flag.BoolVar(&skipImages, "skip-images", false, "Skip the product image checks")
 	flag.BoolVar(&skipOperator, "skip-operator", false, "Skip the operator image checks")
 	flag.BoolVar(&skipCharts, "skip-charts", false, "Skip the Helm chart checks")
-	flag.BoolVar(&skipGitHubRelease, "skip-github-release", false, "Skip the checks that read files from the GitHub release")
+	flag.BoolVar(&skipGitHubRelease, "skip-github-release", false, "Skip the checks that need the GitHub release published")
 	os.Exit(m.Run())
 }
 

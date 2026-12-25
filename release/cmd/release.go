@@ -111,11 +111,7 @@ var releaseSubCommands = func(cfg *Config) []*cli.Command {
 					calico.WithReleaseBranchPrefix(c.String(releaseBranchPrefixFlag.Name)),
 					calico.WithVersion(o.Product.Version),
 					calico.WithDevTagIdentifier(c.String(devTagSuffixFlag.Name)),
-					calico.WithOperatorImage(o.Registry, o.Image, o.Version),
-					calico.WithOperator(operator.Driver{
-						Do:     operatorBuild(c, *o, operatorVariants(c), false, logsDir),
-						Verify: operatorVerifyBuild(c, *o, operatorVariants(c), logsDir),
-					}),
+					calico.WithOperator(operatorBuildDriver(c, *o, operatorVariants(c), false, logsDir)),
 					calico.WithOutputDir(releaseOutputDir(cfg.RepoRootDir, o.Product.Version)),
 					calico.WithRecordsDir(outputs.RecordsDir(cfg.OutputDir, o.Product.Version)),
 					calico.WithTmpDir(cfg.TmpDir),
@@ -132,7 +128,7 @@ var releaseSubCommands = func(cfg *Config) []*cli.Command {
 					calico.WithOCPBundle(c.Bool(ocpBundleFlag.Name)),
 					calico.WithTarball(c.Bool(tarballFlag.Name)),
 					calico.WithWindowsArchive(c.Bool(windowsArchiveFlagName)),
-					calico.WithHelmIndex(c.Bool(helmIndexFlagName)),
+					calico.WithHelmIndex(false),
 					calico.WithValidation(c.Bool(validationFlag.Name)),
 					calico.WithReleaseBranchValidation(c.Bool(branchCheckFlag.Name)),
 					calico.WithPlanOptions(plan.Options{
@@ -174,12 +170,7 @@ var releaseSubCommands = func(cfg *Config) []*cli.Command {
 					calico.WithRepoRoot(cfg.RepoRootDir),
 					calico.WithReleaseBranchPrefix(c.String(releaseBranchPrefixFlag.Name)),
 					calico.WithVersion(o.Product.Version),
-					calico.WithOperatorImage(o.Registry, o.Image, o.Version),
-					calico.WithOperator(operator.Driver{
-						Preflight: operatorCanPublish(c, *o),
-						Do:        operatorPublish(c, *o, operatorVariants(c), false, recordsDir, logsDir),
-						Verify:    operatorVerifyPublish(c, *o, operatorVariants(c), recordsDir),
-					}),
+					calico.WithOperator(operatorPublishDriver(c, *o, operatorVariants(c), false, recordsDir, logsDir)),
 					calico.WithOutputDir(releaseOutputDir(cfg.RepoRootDir, o.Product.Version)),
 					calico.WithRecordsDir(recordsDir),
 					calico.WithTmpDir(cfg.TmpDir),
@@ -189,7 +180,6 @@ var releaseSubCommands = func(cfg *Config) []*cli.Command {
 					calico.WithArchitectures(c.StringSlice(archFlag.Name)),
 					calico.WithImageReleaseDirs(c.StringSlice(imageReleaseDirsFlag.Name)),
 					calico.WithHelmCharts(c.Bool(helmChartsFlagName)),
-					calico.WithHelmIndex(c.Bool(helmIndexFlagName)),
 					calico.WithGitRef(c.Bool(gitRefFlag.Name)),
 					calico.WithGithubRelease(c.Bool(createGithubReleaseFlag.Name)),
 					calico.WithDraftRelease(c.Bool(draftGithubReleaseFlag.Name)),
@@ -313,55 +303,6 @@ func releaseBuildFlags() []cli.Flag {
 		planFlag,
 		skipFlag(calico.BuildSteps()))
 	return f
-}
-
-func operatorBuild(c *cli.Command, o operator.Operator, variants []operator.Variant, hashrelease bool, logsDir string) func() error {
-	if !c.Bool(operatorFlagName) {
-		return nil
-	}
-	return func() error {
-		return operator.Build(o, variants, hashrelease, operatorBuildOptions(c, logsDir)...)
-	}
-}
-
-func operatorVerifyBuild(c *cli.Command, o operator.Operator, variants []operator.Variant, logsDir string) func() error {
-	if !c.Bool(operatorFlagName) {
-		return nil
-	}
-	return func() error {
-		return operator.Built(o, variants, operatorBuildOptions(c, logsDir)...)
-	}
-}
-
-func operatorVerifyPublish(c *cli.Command, o operator.Operator, variants []operator.Variant, recordsDir string) func() error {
-	if !c.Bool(operatorFlagName) {
-		return nil
-	}
-	return func() error {
-		return operator.Published(o, variants, recordsDir,
-			operator.WithArches(c.StringSlice(archFlag.Name)...),
-			operator.WithResolver(registryDigestResolver))
-	}
-}
-
-func operatorCanPublish(c *cli.Command, o operator.Operator) func() error {
-	if !c.Bool(operatorFlagName) || !c.Bool(validationFlag.Name) {
-		return nil
-	}
-	return func() error {
-		return operator.CanPublish(o,
-			operator.WithRunner(commandRunner),
-			operator.WithArches(c.StringSlice(archFlag.Name)...))
-	}
-}
-
-func operatorPublish(c *cli.Command, o operator.Operator, variants []operator.Variant, hashrelease bool, recordsDir, logsDir string) func() error {
-	if !c.Bool(operatorFlagName) {
-		return nil
-	}
-	return func() error {
-		return operator.Publish(o, variants, recordsDir, hashrelease, operatorPublishOptions(c, logsDir)...)
-	}
 }
 
 // releasePublishFlags returns the flags for release publish command.

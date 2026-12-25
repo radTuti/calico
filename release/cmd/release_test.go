@@ -20,8 +20,6 @@ import (
 	"testing"
 
 	cli "github.com/urfave/cli/v3"
-
-	"github.com/projectcalico/calico/release/internal/operator"
 )
 
 func TestBuildStepFlags(t *testing.T) {
@@ -36,49 +34,6 @@ func TestBuildStepFlags(t *testing.T) {
 			got := slices.Contains(buildStepFlags(tc.hashrelease), cli.Flag(releaseNotesFlag))
 			if got != tc.hashrelease {
 				t.Errorf("--%s offered = %v, want %v", releaseNotesFlag.Name, got, tc.hashrelease)
-			}
-		})
-	}
-}
-
-func TestOperatorSteps(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		args      []string
-		wantOn    bool
-		wantCheck bool
-	}{
-		{name: "the operator on gives its steps and its checks", wantOn: true, wantCheck: true},
-		{name: "the operator off gives none of them", args: []string{"--no-operator"}},
-		{name: "validation off drops the publish check", args: []string{"--no-validation"}, wantOn: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var build, publish, published, canPublish func() error
-			c := &cli.Command{
-				Name:  "build",
-				Flags: append([]cli.Flag{operatorFlag(true)}, freshFlags([]cli.Flag{validationFlag})...),
-				Action: func(_ context.Context, c *cli.Command) error {
-					build = operatorBuild(c, operator.Operator{}, operatorVariants(c), false, t.TempDir())
-					publish = operatorPublish(c, operator.Operator{}, operatorVariants(c), false, t.TempDir(), t.TempDir())
-					published = operatorVerifyPublish(c, operator.Operator{}, operatorVariants(c), t.TempDir())
-					canPublish = operatorCanPublish(c, operator.Operator{})
-					return nil
-				},
-			}
-			if err := c.Run(context.Background(), append([]string{"build"}, tc.args...)); err != nil {
-				t.Fatalf("run: %v", err)
-			}
-			if (build != nil) != tc.wantOn {
-				t.Errorf("build step on = %v, want %v", build != nil, tc.wantOn)
-			}
-			if (publish != nil) != tc.wantOn {
-				t.Errorf("publish step on = %v, want %v", publish != nil, tc.wantOn)
-			}
-			if (published != nil) != tc.wantOn {
-				t.Errorf("done check on = %v, want %v", published != nil, tc.wantOn)
-			}
-			if (canPublish != nil) != tc.wantCheck {
-				t.Errorf("publish check on = %v, want %v", canPublish != nil, tc.wantCheck)
 			}
 		})
 	}
@@ -105,9 +60,14 @@ func TestReleaseValidate(t *testing.T) {
 			want: []string{"-skip-operator=false", "-skip-github-release=false"},
 		},
 		{
-			name: "skips what a draft release cannot pass yet",
-			args: []string{"--no-operator", "--no-github-release"},
-			want: []string{"-skip-operator=true", "-skip-github-release=true"},
+			name: "skips an operator that is not released yet",
+			args: []string{"--no-operator"},
+			want: []string{"-skip-operator=true", "-skip-github-release=false"},
+		},
+		{
+			name: "skips a draft GitHub release",
+			args: []string{"--no-github-release"},
+			want: []string{"-skip-operator=false", "-skip-github-release=true"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

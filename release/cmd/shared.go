@@ -160,12 +160,15 @@ func oncePin(pin pinned) pinned {
 }
 
 var (
-	loadPin pinned = func(cfg *Config, c *cli.Command) (*pinnedversion.Pin, error) {
-		pin, err := pinnedversion.Load(pinLoader(pinConfig(cfg, c), c))
+	generatePin = func(pc pinnedversion.Config, c *cli.Command) (*pinnedversion.Pin, error) {
+		pin, err := pinnedversion.Load(pinLoader(pc, c))
 		if err != nil {
 			return nil, fmt.Errorf("load pin: %w", err)
 		}
 		return pin, nil
+	}
+	loadPin pinned = func(cfg *Config, c *cli.Command) (*pinnedversion.Pin, error) {
+		return generatePin(pinConfig(cfg, c), c)
 	}
 	pinForBuild        = loadPin
 	builtPin    pinned = func(cfg *Config, c *cli.Command) (*pinnedversion.Pin, error) {
@@ -194,7 +197,11 @@ func pinLoader(pc pinnedversion.Config, c *cli.Command) pinnedversion.Loader {
 // A generated pin carries the git describe version, but a release publishes its
 // images at the versions in the manifests.
 func pinForRelease(cfg *Config, c *cli.Command) (*pinnedversion.Pin, error) {
-	pin, err := loadPin(cfg, c)
+	pc := pinConfig(cfg, c)
+	// A release's operator is checked out at its version tag, and pinning a
+	// repo moves its checkout to a branch.
+	pc.Repos = nil
+	pin, err := generatePin(pc, c)
 	if err != nil {
 		return nil, err
 	}

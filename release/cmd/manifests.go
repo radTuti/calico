@@ -20,7 +20,6 @@ import (
 
 	cli "github.com/urfave/cli/v3"
 
-	"github.com/projectcalico/calico/release/internal/github"
 	"github.com/projectcalico/calico/release/internal/manifests"
 	"github.com/projectcalico/calico/release/internal/registry"
 )
@@ -45,9 +44,6 @@ var manifestsBuildFlags = append(slices.Clone(standaloneHashreleaseFlags),
 var manifestsBuildAction = func(cfg *Config) func(context.Context, *cli.Command) error {
 	return func(_ context.Context, c *cli.Command) error {
 		configureLogging("manifests-build.log")
-		if err := operatorRepo(cfg, c, github.ReuseClone).Clone(); err != nil {
-			return err
-		}
 		m, err := pinnedManifests(cfg, c, oncePin(pinForBuild))
 		if err != nil {
 			return err

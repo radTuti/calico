@@ -797,7 +797,7 @@ func TestPrepareRelease(t *testing.T) {
 		r := &CalicoManager{
 			runner: f, repoRoot: root, repo: github.Repo{Owner: "projectcalico", Name: "calico", Remote: "origin"}, calicoVersion: testVersion(t, "v3.30.0"),
 			releaseBranchPrefix: "release", imageRegistries: []string{"quay.io/calico"},
-			operatorImage: "tigera/operator", operatorVersion: "v1.38.0", operatorRegistry: "quay.io",
+			operator: operator.Driver{Operator: operator.Operator{Image: "tigera/operator", Version: "v1.38.0", Registry: "quay.io"}},
 		}
 		if _, err := r.PrepareRelease(); err != nil {
 			t.Fatalf("PrepareRelease() unexpected error: %v", err)
@@ -827,7 +827,7 @@ func TestPrepPrereqs(t *testing.T) {
 			f.on("git config --get remote.origin.url", tc.remote+"\n", nil)
 			r := &CalicoManager{
 				runner: f, repoRoot: "/repo", repo: github.Repo{Owner: "projectcalico", Name: "calico", Remote: "origin"},
-				calicoVersion: testVersion(t, "v3.30.0"), operatorVersion: "v1.38.0",
+				calicoVersion: testVersion(t, "v3.30.0"), operator: operator.Driver{Operator: operator.Operator{Version: "v1.38.0"}},
 				releaseBranchPrefix: "release", validate: true, validateBranch: tc.validateBranch,
 				gitRef: true, planOptions: plan.Options{Local: true},
 			}
@@ -853,7 +853,7 @@ func TestPrepPrereqs(t *testing.T) {
 		f.on("git config --get remote.origin.url", "git@github.com:projectcalico/calico.git\n", nil)
 		r := &CalicoManager{
 			runner: f, repoRoot: t.TempDir(), repo: github.Repo{Owner: "projectcalico", Name: "calico", Remote: "origin"},
-			calicoVersion: testVersion(t, "v3.30.0"), operatorVersion: "v1.38.0",
+			calicoVersion: testVersion(t, "v3.30.0"), operator: operator.Driver{Operator: operator.Operator{Version: "v1.38.0"}},
 			releaseBranchPrefix: "release", validate: true, validateBranch: true,
 			gitRef: true, githubRelease: true, planOptions: plan.Options{Local: true},
 		}
@@ -1364,8 +1364,7 @@ func TestBuildManifests(t *testing.T) {
 				runner:          f,
 				imageRegistries: defaultRegistries,
 				calicoVersion:   testVersion(t, "v3.30.0"),
-				operatorVersion: "v1.40.0",
-				operatorImage:   "tigera/operator",
+				operator:        operator.Driver{Operator: operator.Operator{Version: "v1.40.0", Image: "tigera/operator"}},
 			}
 			if err := m.buildManifests(); err != nil {
 				t.Fatalf("buildManifests: %v", err)
@@ -1461,14 +1460,15 @@ func imageManager(t *testing.T, f *fakeRunner, logsDir string) (*CalicoManager, 
 		f.on("git describe", "v3.30.0-0.dev-1-g111111111111\n", nil)
 	}
 	return &CalicoManager{
-		runner:              f,
-		repoRoot:            root,
-		calicoVersion:       testVersion(t, "v3.30.0"),
-		imageRegistries:     []string{registry.DefaultProductRegistry},
-		images:              true,
-		operatorImage:       registry.OperatorImage,
-		operatorRegistry:    registry.DefaultOperatorRegistry,
-		operator:            operator.Driver{Do: func() error { return nil }},
+		runner:          f,
+		repoRoot:        root,
+		calicoVersion:   testVersion(t, "v3.30.0"),
+		imageRegistries: []string{registry.DefaultProductRegistry},
+		images:          true,
+		operator: operator.Driver{
+			Operator: operator.Operator{Image: registry.OperatorImage, Registry: registry.DefaultOperatorRegistry},
+			Do:       func() error { return nil },
+		},
 		logsDir:             logsDir,
 		outputDir:           t.TempDir(),
 		recordsDir:          t.TempDir(),
@@ -1645,7 +1645,7 @@ func TestResolveContainerImages(t *testing.T) {
 
 	t.Run("the prereqs look nothing up", func(t *testing.T) {
 		m := withoutImages(t, newFakeRunner())
-		m.operator = operator.Driver{}
+		m.operator.Skip, m.operator.Do = true, nil
 		var lookups int
 		m.resolveDigest = func(string) (string, bool, error) {
 			lookups++
@@ -1665,13 +1665,13 @@ func TestResolveContainerImages(t *testing.T) {
 func TestComponentImages(t *testing.T) {
 	t.Run("scans the operator at the registry the run uses", func(t *testing.T) {
 		m, _ := imageManager(t, newFakeRunner(), "")
-		m.operatorRegistry = "quay.io/override"
-		m.operatorVersion = "v1.40.0"
+		m.operator.Registry = "quay.io/override"
+		m.operator.Version = "v1.40.0"
 		m.components = map[string]registry.Component{
-			m.operatorImage: {Registry: "quay.io/pinned", Image: m.operatorImage, Version: m.operatorVersion},
+			m.operator.Image: {Registry: "quay.io/pinned", Image: m.operator.Image, Version: m.operator.Version},
 		}
-		want := "quay.io/override/" + m.operatorImage + ":v1.40.0"
-		if got := m.componentImages()[m.operatorImage]; got != want {
+		want := "quay.io/override/" + m.operator.Image + ":v1.40.0"
+		if got := m.componentImages()[m.operator.Image]; got != want {
 			t.Errorf("scans %s, want %s", got, want)
 		}
 	})
@@ -1679,7 +1679,7 @@ func TestComponentImages(t *testing.T) {
 	t.Run("scans the pin's images and nothing it records by version", func(t *testing.T) {
 		m, _ := imageManager(t, newFakeRunner(), "")
 		pin := pinnedversion.Pin{
-			Operator: registry.Component{Registry: m.operatorRegistry, Image: m.operatorImage, Version: m.operatorVersion},
+			Operator: registry.Component{Registry: m.operator.Registry, Image: m.operator.Image, Version: m.operator.Version},
 			Components: map[string]registry.Component{
 				"node":   {Version: m.calicoVersion.String()},
 				"calico": {Version: m.calicoVersion.String()},
@@ -1722,21 +1722,21 @@ func TestResolveOperator(t *testing.T) {
 		m, _ := imageManager(t, newFakeRunner(), "")
 		m.images = false
 		m.isHashRelease = true
-		m.operator = operator.Driver{}
-		m.operatorVersion = "v1.40.0"
+		m.operator.Skip, m.operator.Do = true, nil
+		m.operator.Version = "v1.40.0"
 		m.resolveDigest = resolve
 		return m
 	}
 	scanOperator := func(t *testing.T, m *CalicoManager) *scanLog {
 		t.Helper()
 		scans := enableScan(t, m)
-		m.components[m.operatorImage] = registry.Component{Registry: m.operatorRegistry, Image: m.operatorImage, Version: m.operatorVersion}
+		m.components[m.operator.Image] = registry.Component{Registry: m.operator.Registry, Image: m.operator.Image, Version: m.operator.Version}
 		return scans
 	}
 	operatorRef := func(m *CalicoManager) string { return m.operatorComponent().String() }
 	missingOperator := func(m *CalicoManager) func(string) (string, bool, error) {
 		return func(image string) (string, bool, error) {
-			if strings.Contains(image, "/"+m.operatorImage+":") {
+			if strings.Contains(image, "/"+m.operator.Image+":") {
 				return "", false, nil
 			}
 			return "sha256:aaa", true, nil
@@ -1753,7 +1753,7 @@ func TestResolveOperator(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ReadRefs: %v", err)
 		}
-		want := m.operatorRegistry + "/" + m.operatorImage + ":" + m.operatorVersion + "@sha256:aaa"
+		want := m.operator.Registry + "/" + m.operator.Image + ":" + m.operator.Version + "@sha256:aaa"
 		if !slices.Contains(refs, want) {
 			t.Errorf("recorded %v, want %s", refs, want)
 		}
@@ -1776,7 +1776,7 @@ func TestResolveOperator(t *testing.T) {
 		m := newManager(t, nil)
 		m.resolveDigest = missingOperator(m)
 		scanOperator(t, m)
-		m.operatorRegistry = "quay.io/override"
+		m.operator.Registry = "quay.io/override"
 		unscanned, err := m.resolveOperator()
 		if err != nil {
 			t.Fatalf("resolveOperator: %v", err)
@@ -1789,7 +1789,7 @@ func TestResolveOperator(t *testing.T) {
 	t.Run("a failed lookup holds the scan and still records the product", func(t *testing.T) {
 		m := newManager(t, nil)
 		m.resolveDigest = func(image string) (string, bool, error) {
-			if strings.Contains(image, "/"+m.operatorImage+":") {
+			if strings.Contains(image, "/"+m.operator.Image+":") {
 				return "", false, fmt.Errorf("unauthorized")
 			}
 			return "sha256:aaa", true, nil
@@ -1836,7 +1836,7 @@ func TestResolveOperator(t *testing.T) {
 			lookups.Add(1)
 			return "", false, nil
 		})
-		m.operator = operator.Driver{Do: func() error { return nil }}
+		m.operator.Skip, m.operator.Do = false, func() error { return nil }
 		if _, err := m.resolveOperator(); err != nil {
 			t.Fatalf("resolveOperator: %v", err)
 		}
@@ -2291,37 +2291,6 @@ func TestPublishHelmChartsRecordsWhatItPushed(t *testing.T) {
 
 // The index is only written when both steps ran, so the upload has to say it
 // may be absent rather than failing a release that did not build one.
-func TestHelmIndexUploadSkip(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		helmCharts bool
-		helmIndex  bool
-		wantSkip   bool
-	}{
-		{name: "both steps ran", helmCharts: true, helmIndex: true},
-		{name: "charts disabled", helmIndex: true, wantSkip: true},
-		{name: "index disabled", helmCharts: true, wantSkip: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := &CalicoManager{
-				helmCharts:    tc.helmCharts,
-				helmIndex:     tc.helmIndex,
-				calicoVersion: testVersion(t, "v3.30.0"),
-				s3Bucket:      "bucket",
-				outputDir:     t.TempDir(),
-			}
-			uploads := r.uploads()
-			i := slices.IndexFunc(uploads, func(u distribution.Upload) bool { return u.Name == charts.IndexStep })
-			if i < 0 {
-				t.Fatalf("no %s upload", charts.IndexStep)
-			}
-			if got := uploads[i].Skip; got != tc.wantSkip {
-				t.Errorf("Skip = %v, want %v", got, tc.wantSkip)
-			}
-		})
-	}
-}
-
 func TestGetRegistryFromManifests(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -2382,11 +2351,11 @@ func TestPublishNodes(t *testing.T) {
 		return got
 	}
 
-	t.Run("a release tags, then releases, then indexes the charts", func(t *testing.T) {
+	t.Run("a release tags, then releases", func(t *testing.T) {
 		r := &CalicoManager{calicoVersion: testVersion(t, "v3.30.0"), repo: github.Repo{Owner: "projectcalico", Name: "calico"}, outputDir: t.TempDir()}
 		want := []string{
 			prepPublishStep, operator.Step, images.Step, charts.Step, outputs.MetadataStep, outputs.ChecksumStep,
-			branch.PushTagStep, github.ReleaseStep, charts.IndexStep,
+			branch.PushTagStep, github.ReleaseStep,
 		}
 		if diff := cmp.Diff(want, names(r)); diff != "" {
 			t.Errorf("nodes (-want +got):\n%s", diff)
@@ -2451,7 +2420,7 @@ func TestPublishNodes(t *testing.T) {
 		}{
 			{
 				name: "metadata reads the image records",
-				r:    &CalicoManager{calicoVersion: testVersion(t, "v3.30.0"), outputDir: t.TempDir()},
+				r:    &CalicoManager{calicoVersion: testVersion(t, "v3.30.0"), outputDir: t.TempDir(), operator: operator.Driver{Skip: true}},
 				node: outputs.MetadataStep,
 				want: []string{images.Step},
 			},
@@ -2514,7 +2483,7 @@ func TestPublishNodes(t *testing.T) {
 		})
 
 		t.Run("not when it does not", func(t *testing.T) {
-			r := &CalicoManager{calicoVersion: testVersion(t, "v3.30.0"), outputDir: t.TempDir()}
+			r := &CalicoManager{calicoVersion: testVersion(t, "v3.30.0"), outputDir: t.TempDir(), operator: operator.Driver{Skip: true}}
 			if got := requires(r); got != nil {
 				t.Errorf("requires %v with no operator publish", got)
 			}
@@ -2746,15 +2715,17 @@ func TestBuildMetadata(t *testing.T) {
 		records := t.TempDir()
 		record(t, records, operator.PublishStep, opRef+"@"+opDigest)
 		return &CalicoManager{
-			runner:           f,
-			repo:             github.Repo{Owner: "projectcalico", Name: "calico"},
-			calicoVersion:    testVersion(t, "v3.30.0"),
-			operatorVersion:  "v1.38.0",
-			operatorImage:    registry.OperatorImage,
-			operatorRegistry: registry.DefaultOperatorRegistry,
-			imageRegistries:  []string{registry.DefaultProductRegistry},
-			outputDir:        t.TempDir(),
-			recordsDir:       records,
+			runner:        f,
+			repo:          github.Repo{Owner: "projectcalico", Name: "calico"},
+			calicoVersion: testVersion(t, "v3.30.0"),
+			operator: operator.Driver{Operator: operator.Operator{
+				Version:  "v1.38.0",
+				Image:    registry.OperatorImage,
+				Registry: registry.DefaultOperatorRegistry,
+			}},
+			imageRegistries: []string{registry.DefaultProductRegistry},
+			outputDir:       t.TempDir(),
+			recordsDir:      records,
 			components: map[string]registry.Component{
 				"node":                 {Image: "node", Version: "v3.30.0"},
 				registry.OperatorImage: {Image: registry.OperatorImage, Version: "v1.38.0"},
@@ -2855,6 +2826,7 @@ func TestBuildMetadata(t *testing.T) {
 			t.Helper()
 			r := newManager(t)
 			r.recordsDir = t.TempDir()
+			r.operator.Skip = true
 			record(t, r.recordsDir, images.PublishStep, nodeRef+"@"+nodeDigest)
 			return r
 		}
@@ -2873,9 +2845,34 @@ func TestBuildMetadata(t *testing.T) {
 		})
 		t.Run("fails a release that includes it", func(t *testing.T) {
 			r := unpublished(t)
-			r.operator.Do = func() error { return nil }
+			r.operator.Skip, r.operator.Do = false, func() error { return nil }
 			if _, err := build(t, r); err == nil || !strings.Contains(err.Error(), opRef) {
 				t.Errorf("err = %v, want it to name %s", err, opRef)
+			}
+		})
+		for name, set := range map[string]func(*CalicoManager){
+			"a hashrelease":   func(r *CalicoManager) { r.isHashRelease = true },
+			"a local release": func(r *CalicoManager) { r.planOptions = plan.Options{Local: true} },
+		} {
+			t.Run("leaves its digest out of "+name+" that includes it", func(t *testing.T) {
+				r := unpublished(t)
+				r.operator.Skip, r.operator.Do = false, func() error { return nil }
+				set(r)
+				got, err := build(t, r)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if want := (outputs.Component{Version: "v1.38.0", Image: opRef}); got.Components[registry.OperatorImage] != want {
+					t.Errorf("operator = %+v, want %+v", got.Components[registry.OperatorImage], want)
+				}
+			})
+		}
+		t.Run("does not excuse unpublished charts", func(t *testing.T) {
+			r := unpublished(t)
+			r.helmCharts = true
+			r.helmRegistries = []string{"quay.io/calico/charts"}
+			if _, err := build(t, r); err == nil || !strings.Contains(err.Error(), r.helmRegistries[0]) {
+				t.Errorf("err = %v, want it to name a chart in %s", err, r.helmRegistries[0])
 			}
 		})
 	})

@@ -51,11 +51,7 @@ func Built(o Operator, variants []Variant, opts ...BuildOption) error {
 	}
 	var missing []string
 	for _, v := range variants {
-		tags, err := s.builtTags(v)
-		if err != nil {
-			return err
-		}
-		for _, t := range tags {
+		for _, t := range s.builtTags(v) {
 			if _, err := s.Runner().Run("docker", []string{"image", "inspect", "--format", "{{.Id}}", t.ref()}); err != nil {
 				missing = append(missing, t.ref())
 			}
@@ -71,9 +67,6 @@ func Publish(o Operator, variants []Variant, recordsDir string, hashrelease bool
 	s, err := newSettings(PublishStep, o, validatePublish, opts)
 	if err != nil {
 		return err
-	}
-	if s.resolve == nil {
-		s.resolve = registry.ResolveDigest
 	}
 	// A dry run pushes nothing, so there is nothing to record.
 	writeStep := PublishStep
@@ -109,9 +102,6 @@ func Published(o Operator, variants []Variant, recordsDir string, opts ...Publis
 	if err != nil {
 		return err
 	}
-	if s.resolve == nil {
-		s.resolve = registry.ResolveDigest
-	}
 	if err := s.useRecordsDir(recordsDir, ""); err != nil {
 		return err
 	}
@@ -142,12 +132,8 @@ func CanPublish(o Operator, opts ...PublishOption) error {
 	if err != nil {
 		return err
 	}
-	tags, err := s.builtTags(Variant{})
-	if err != nil {
-		return err
-	}
 	var errs []error
-	for _, t := range tags {
+	for _, t := range s.builtTags(Variant{}) {
 		out, err := s.Runner().Run("docker", []string{"inspect", fmt.Sprintf(`--format='{{ index .Config.Labels %q }}'`, versionLabel), t.ref()})
 		if err != nil {
 			errs = append(errs, s.Errorf("get version from operator image %s: %w", t.ref(), err))
@@ -185,9 +171,6 @@ func Resolve(o Operator, variants []Variant, recordsDir string, opts ...ResolveO
 	s, err := newSettings(ResolveStep, o, validateResolve, opts)
 	if err != nil {
 		return err
-	}
-	if s.resolve == nil {
-		s.resolve = registry.ResolveDigest
 	}
 	// A resolve reaches the registry, so it records what it finds.
 	if err := s.useRecordsDir(recordsDir, ResolveStep); err != nil {
@@ -319,12 +302,8 @@ func (s settings) record(v Variant) error {
 }
 
 func (s settings) lookup(v Variant) (refs, absent []string, err error) {
-	tags, err := s.tags(v)
-	if err != nil {
-		return nil, nil, err
-	}
 	var errs []error
-	for _, t := range tags {
+	for _, t := range s.tags(v) {
 		digest, exists, err := s.resolve(t.ref())
 		if err != nil {
 			errs = append(errs, s.Errorf("resolving %s: %w", t.ref(), err))
@@ -344,11 +323,7 @@ func (s settings) published(v Variant, recorded registry.RecordedDigests) (bool,
 	if recorded.Empty() {
 		return false, nil
 	}
-	tags, err := s.tags(v)
-	if err != nil {
-		return false, err
-	}
-	for _, t := range tags {
+	for _, t := range s.tags(v) {
 		digests := recorded.Digests(t.repo)
 		if len(digests) == 0 {
 			return false, nil
@@ -383,23 +358,23 @@ func (t tag) ref() string {
 	return t.repo + ":" + t.tag
 }
 
-func (s settings) tags(v Variant) ([]tag, error) {
+func (s settings) tags(v Variant) []tag {
 	repo := s.Registry + "/" + image(s.Operator, v)
 	out := []tag{{repo: repo, tag: s.Version}}
 	for _, arch := range s.arches {
 		out = append(out, tag{repo: repo, tag: s.Version + "-" + arch})
 	}
-	return out, nil
+	return out
 }
 
 // builtTags are the tags a build leaves on this machine. The bare version tag
 // is a manifest list, which exists only once pushed.
-func (s settings) builtTags(v Variant) ([]tag, error) {
-	tags, err := s.tags(v)
-	if err != nil || len(s.arches) == 0 {
-		return tags, err
+func (s settings) builtTags(v Variant) []tag {
+	tags := s.tags(v)
+	if len(s.arches) == 0 {
+		return tags
 	}
-	return slices.DeleteFunc(tags, func(t tag) bool { return t.tag == s.Version }), nil
+	return slices.DeleteFunc(tags, func(t tag) bool { return t.tag == s.Version })
 }
 
 func (s settings) releaseRef(v Variant) string {
@@ -422,7 +397,7 @@ func (s settings) preBuildValidation() error {
 }
 
 func newSettings[O any](step string, o Operator, validate func(Operator) error, opts []O) (settings, error) {
-	s := settings{Operator: o, validate: true}
+	s := settings{Operator: o, validate: true, resolve: registry.ResolveDigest}
 	s.Apply([]steps.Option{steps.WithName(step), steps.WithDir(o.Dir)})
 	if err := validate(o); err != nil {
 		return s, s.Errorf("%w", err)

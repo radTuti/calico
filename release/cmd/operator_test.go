@@ -16,13 +16,14 @@ package main
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/sirupsen/logrus"
 	cli "github.com/urfave/cli/v3"
 
@@ -31,6 +32,7 @@ import (
 	"github.com/projectcalico/calico/release/internal/operator"
 	"github.com/projectcalico/calico/release/internal/pinnedversion"
 	"github.com/projectcalico/calico/release/internal/registry"
+	"github.com/projectcalico/calico/release/internal/version"
 )
 
 func TestPinnedOperator(t *testing.T) {
@@ -194,7 +196,7 @@ func TestOperatorFlags(t *testing.T) {
 				cmd := &cli.Command{
 					Flags: freshFlags(tc.flags),
 					Action: func(_ context.Context, c *cli.Command) error {
-						return operatorCanPublish(c, o)()
+						return operatorPublishDriver(c, o, operatorVariants(c), false, t.TempDir(), t.TempDir()).Preflight()
 					},
 				}
 				args := []string{"publish", "--operator", "--architecture", "amd64", "--architecture", "arm64"}
@@ -406,8 +408,8 @@ func TestOperatorRepo(t *testing.T) {
 					t.Fatalf("run: %v", err)
 				}
 				want := []pinnedversion.Repo{{Component: operator.ComponentName, Dir: filepath.Join(tmp, "operator"), Branch: "release-v1.44"}}
-				if !slices.Equal(got.Repos, want) {
-					t.Errorf("Repos = %+v, want %+v", got.Repos, want)
+				if diff := cmp.Diff(want, got.Repos, cmpopts.IgnoreFields(pinnedversion.Repo{}, "Clone")); diff != "" {
+					t.Errorf("Repos (-want +got):\n%s", diff)
 				}
 			})
 		}
@@ -419,10 +421,12 @@ func TestOperatorRepo(t *testing.T) {
 		t.Chdir(t.TempDir())
 		hooks := logrus.StandardLogger().ReplaceHooks(make(logrus.LevelHooks))
 		t.Cleanup(func() { logrus.StandardLogger().ReplaceHooks(hooks) })
-		prevPin := pinForBuild
-		pinForBuild = func(*Config, *cli.Command) (*pinnedversion.Pin, error) { return nil, errors.New("no pin") }
-		t.Cleanup(func() { pinForBuild = prevPin })
-
+		prevVersion := releaseVersion
+		releaseVersion = func(*Config, *cli.Command) (*version.Version, error) {
+			v, err := version.New("v3.33.0")
+			return &v, err
+		}
+		t.Cleanup(func() { releaseVersion = prevVersion })
 		for _, tc := range []struct {
 			name      string
 			action    func(*Config) func(context.Context, *cli.Command) error
@@ -441,6 +445,8 @@ func TestOperatorRepo(t *testing.T) {
 			{"charts, already cloned", chartsBuildAction, chartsBuildFlags, true, false, nil},
 			{"binaries, nothing cloned", binariesBuildAction, binariesBuildFlags, false, true, nil},
 			{"binaries, already cloned", binariesBuildAction, binariesBuildFlags, true, false, nil},
+			{"publish plan, nothing built", hashreleasePublishAction, hashreleasePublishFlags(), false, true, []string{"--plan", "--no-publish-to-hashrelease-server"}},
+			{"publish, nothing built", hashreleasePublishAction, hashreleasePublishFlags(), false, false, []string{"--no-publish-to-hashrelease-server"}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				r := &command.Recorder{}
@@ -460,7 +466,7 @@ func TestOperatorRepo(t *testing.T) {
 					args = append(args, "--hashrelease")
 				}
 				args = append(args, tc.args...)
-				// The build itself stops at the stubbed pin; only the clone is under test.
+				// Nothing answers for git, so each action stops at its pin.
 				_ = cmd.Run(context.Background(), args)
 				got := slices.ContainsFunc(r.Calls(), func(c command.Call) bool {
 					return c.Name == "git" && len(c.Args) > 0 && c.Args[0] == "clone"
@@ -519,4 +525,51 @@ func TestOperatorCheckout(t *testing.T) {
 			t.Errorf("calls = %+v, want none", r.Calls())
 		}
 	})
+}
+
+func TestOperatorDrivers(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		args      []string
+		wantOn    bool
+		wantCheck bool
+	}{
+		{name: "the operator on gives its steps and its checks", wantOn: true, wantCheck: true},
+		{name: "the operator off gives none of them", args: []string{"--no-operator"}},
+		{name: "validation off drops the publish check", args: []string{"--no-validation"}, wantOn: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := operator.Operator{Image: operator.Image, Version: "v1.44.0"}
+			var build, publish operator.Driver
+			c := &cli.Command{
+				Name:  "build",
+				Flags: append([]cli.Flag{operatorFlag(true)}, freshFlags([]cli.Flag{validationFlag})...),
+				Action: func(_ context.Context, c *cli.Command) error {
+					build = operatorBuildDriver(c, o, operatorVariants(c), false, t.TempDir())
+					publish = operatorPublishDriver(c, o, operatorVariants(c), false, t.TempDir(), t.TempDir())
+					return nil
+				},
+			}
+			if err := c.Run(context.Background(), append([]string{"build"}, tc.args...)); err != nil {
+				t.Fatalf("run: %v", err)
+			}
+			for name, d := range map[string]operator.Driver{"build": build, "publish": publish} {
+				if d.Operator != o {
+					t.Errorf("%s operator = %+v, want %+v", name, d.Operator, o)
+				}
+				if d.Skip == tc.wantOn {
+					t.Errorf("%s skip = %v, want %v", name, d.Skip, !tc.wantOn)
+				}
+				if (d.Do != nil) != tc.wantOn {
+					t.Errorf("%s step on = %v, want %v", name, d.Do != nil, tc.wantOn)
+				}
+				if (d.Verify != nil) != tc.wantOn {
+					t.Errorf("%s done check on = %v, want %v", name, d.Verify != nil, tc.wantOn)
+				}
+			}
+			if (publish.Preflight != nil) != tc.wantCheck {
+				t.Errorf("publish check on = %v, want %v", publish.Preflight != nil, tc.wantCheck)
+			}
+		})
+	}
 }

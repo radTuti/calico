@@ -19,7 +19,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"slices"
 	"strings"
 
 	"github.com/projectcalico/calico/release/internal/command"
@@ -67,20 +66,14 @@ type Variant struct {
 	Env []string
 }
 
-func Narrow(variants []Variant, names []string) []Variant {
-	if len(names) == 0 {
-		return variants
-	}
-	out := make([]Variant, 0, len(variants))
-	for _, v := range variants {
-		if slices.Contains(names, v.Name) {
-			out = append(out, v)
-		}
-	}
-	return out
-}
-
+// Driver is a run's operator, and its step when the run includes it.
 type Driver struct {
+	Operator
+
+	// Skip leaves the operator out of the release. A step on the plan's skip
+	// list is still in it, published by an earlier run.
+	Skip bool
+
 	Preflight, Do, Verify func() error
 }
 

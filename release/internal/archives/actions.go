@@ -21,8 +21,10 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/env"
@@ -177,11 +179,7 @@ func BuildWindows(a Archive, opts ...WindowsOption) error {
 		}
 	}
 
-	collect := map[string]string{
-		WindowsFileName(s.Version): WindowsDir(s.OutputDir),
-		WindowsScript:              WindowsScriptDir(s.OutputDir),
-	}
-	for name, dst := range collect {
+	for name, dst := range WindowsFiles(s.Archive) {
 		if err := os.MkdirAll(dst, fsutil.DirPerms); err != nil {
 			return s.Errorf("creating %s: %w", dst, err)
 		}
@@ -193,6 +191,14 @@ func BuildWindows(a Archive, opts ...WindowsOption) error {
 	return nil
 }
 
+// WindowsFiles maps each file a Windows build ships to its directory.
+func WindowsFiles(a Archive) map[string]string {
+	return map[string]string{
+		WindowsFileName(a.Version): WindowsDir(a.OutputDir),
+		WindowsScript:              WindowsScriptDir(a.OutputDir),
+	}
+}
+
 // Built fails unless the archive is on disk.
 func Built(a Archive) error {
 	return fsutil.FilePresent(Path(a))
@@ -200,11 +206,9 @@ func Built(a Archive) error {
 
 func WindowsBuilt(a Archive) error {
 	var errs []error
-	for _, path := range []string{
-		filepath.Join(WindowsDir(a.OutputDir), WindowsFileName(a.Version)),
-		filepath.Join(WindowsScriptDir(a.OutputDir), WindowsScript),
-	} {
-		if err := fsutil.FilePresent(path); err != nil {
+	files := WindowsFiles(a)
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		if err := fsutil.FilePresent(filepath.Join(files[name], name)); err != nil {
 			errs = append(errs, err)
 		}
 	}

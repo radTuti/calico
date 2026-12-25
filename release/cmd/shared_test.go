@@ -347,17 +347,17 @@ func TestPinForRelease(t *testing.T) {
 	if err := os.WriteFile(operatorManifest, []byte("          image: quay.io/tigera/operator:v1.38.0\n"), 0o644); err != nil {
 		t.Fatalf("write operator manifest: %v", err)
 	}
-	prev := loadPin
-	t.Cleanup(func() { loadPin = prev })
+	prev := generatePin
+	t.Cleanup(func() { generatePin = prev })
 
 	t.Run("takes the operator version from the manifests", func(t *testing.T) {
-		loadPin = func(*Config, *cli.Command) (*pinnedversion.Pin, error) {
+		generatePin = func(pinnedversion.Config, *cli.Command) (*pinnedversion.Pin, error) {
 			return &pinnedversion.Pin{
 				ProductVersion: "v3.30.0",
 				Operator:       registry.Component{Image: registry.OperatorImage, Version: "v3.30.0"},
 			}, nil
 		}
-		pin, err := pinForRelease(&Config{RepoRootDir: root}, nil)
+		pin, err := pinForRelease(&Config{RepoRootDir: root}, &cli.Command{})
 		if err != nil {
 			t.Fatalf("pinForRelease: %v", err)
 		}
@@ -368,7 +368,7 @@ func TestPinForRelease(t *testing.T) {
 
 	t.Run("takes the product version from the manifests", func(t *testing.T) {
 		const described = "v3.30.0-0-g0123456789ab"
-		loadPin = func(*Config, *cli.Command) (*pinnedversion.Pin, error) {
+		generatePin = func(pinnedversion.Config, *cli.Command) (*pinnedversion.Pin, error) {
 			return &pinnedversion.Pin{
 				ProductVersion: described,
 				Components: map[string]registry.Component{
@@ -377,7 +377,7 @@ func TestPinForRelease(t *testing.T) {
 				},
 			}, nil
 		}
-		pin, err := pinForRelease(&Config{RepoRootDir: root}, nil)
+		pin, err := pinForRelease(&Config{RepoRootDir: root}, &cli.Command{})
 		if err != nil {
 			t.Fatalf("pinForRelease: %v", err)
 		}
@@ -394,9 +394,30 @@ func TestPinForRelease(t *testing.T) {
 	})
 
 	t.Run("fails when the manifests name no operator", func(t *testing.T) {
-		loadPin = func(*Config, *cli.Command) (*pinnedversion.Pin, error) { return &pinnedversion.Pin{}, nil }
-		if _, err := pinForRelease(&Config{RepoRootDir: t.TempDir()}, nil); err == nil {
+		generatePin = func(pinnedversion.Config, *cli.Command) (*pinnedversion.Pin, error) { return &pinnedversion.Pin{}, nil }
+		if _, err := pinForRelease(&Config{RepoRootDir: t.TempDir()}, &cli.Command{}); err == nil {
 			t.Error("pinForRelease succeeded without manifests")
+		}
+	})
+
+	t.Run("leaves the operator checkout at its tag", func(t *testing.T) {
+		var got pinnedversion.Config
+		generatePin = func(pc pinnedversion.Config, _ *cli.Command) (*pinnedversion.Pin, error) {
+			got = pc
+			return &pinnedversion.Pin{}, nil
+		}
+		cmd := &cli.Command{
+			Flags: freshFlags(releasePublishFlags()),
+			Action: func(_ context.Context, c *cli.Command) error {
+				_, err := pinForRelease(&Config{RepoRootDir: root}, c)
+				return err
+			},
+		}
+		if err := cmd.Run(context.Background(), []string{"publish", "--operator"}); err != nil {
+			t.Fatalf("pinForRelease: %v", err)
+		}
+		if len(got.Repos) != 0 {
+			t.Errorf("pin clones %+v, want nothing", got.Repos)
 		}
 	})
 }

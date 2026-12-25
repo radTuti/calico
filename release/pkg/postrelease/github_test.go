@@ -3,7 +3,9 @@ package postrelease
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"sync"
 	"testing"
 
@@ -28,10 +30,9 @@ func releaseAssets() []string {
 		outputs.MetadataFileName,
 		outputs.SumsFileName,
 		manifests.OCPBundleFileName,
-		archives.WindowsFileName(releaseVersion),
-		archives.WindowsScript,
 		archives.ArchiveFileName(archives.Archive{Version: releaseVersion}),
 	}
+	assets = slices.AppendSeq(assets, maps.Keys(archives.WindowsFiles(archives.Archive{Version: releaseVersion})))
 	for _, arch := range linuxArches {
 		assets = append(assets, fmt.Sprintf("%s-linux-%s", binaries.CalicoctlComponent, arch))
 	}

@@ -16,6 +16,7 @@ package pinnedversion
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -413,6 +414,39 @@ func TestLocalLoaderGenerates(t *testing.T) {
 		}
 		if !strings.Contains(got.Note, "operator release-v1.44 branch") {
 			t.Errorf("Note does not name the operator branch: %q", got.Note)
+		}
+	})
+
+	t.Run("clones each repo before reading it", func(t *testing.T) {
+		cloned := map[string]bool{}
+		r := &command.Recorder{Reply: func(c command.Call) (string, error) {
+			switch {
+			case slices.Contains(c.Args, "--abbrev-ref"):
+				return fakeBranch, nil
+			case strings.HasPrefix(c.Dir, "/clones/") && !cloned[c.Dir]:
+				return "", fmt.Errorf("%s is not cloned", c.Dir)
+			}
+			return fakeVersion, nil
+		}}
+		cfg := fakeConfig(t, t.TempDir(), r)
+		for _, name := range []string{operator.ComponentName, "other"} {
+			dir := "/clones/" + name
+			cfg.Repos = append(cfg.Repos, Repo{
+				Component: name, Dir: dir, Branch: "main",
+				Clone: func() error { cloned[dir] = true; return nil },
+			})
+		}
+		if _, err := Load(LocalLoader{Config: cfg}); err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+	})
+
+	t.Run("fails when a repo cannot be cloned", func(t *testing.T) {
+		want := errors.New("no network")
+		cfg := fakeConfig(t, t.TempDir(), fakeRepo(fakeVersion))
+		cfg.Repos = []Repo{{Component: operator.ComponentName, Dir: "/operator", Branch: "main", Clone: func() error { return want }}}
+		if _, err := Load(LocalLoader{Config: cfg}); !errors.Is(err, want) {
+			t.Errorf("Load() = %v, want %v", err, want)
 		}
 	})
 }

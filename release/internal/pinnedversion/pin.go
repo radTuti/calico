@@ -47,6 +47,9 @@ type Repo struct {
 
 	// Branch is recorded in the pin's note.
 	Branch string
+
+	// Clone puts Branch in Dir before the repo is read. Nil when Dir is ready.
+	Clone func() error
 }
 
 func (r Repo) Validate() error {
@@ -361,6 +364,14 @@ func (l LocalLoader) Reuse(p *Pin) bool {
 
 // find returns the pin in Dir while the checkout still matches it, else a new one.
 func (l LocalLoader) find() (pin *Pin, reused bool, err error) {
+	for _, r := range l.Config.Repos {
+		if r.Clone == nil {
+			continue
+		}
+		if err := r.Clone(); err != nil {
+			return nil, false, fmt.Errorf("clone %s: %w", r.Component, err)
+		}
+	}
 	if p, err := reusable(l, l.Config.Dir); err != nil {
 		return nil, false, err
 	} else if p != nil {

@@ -598,12 +598,11 @@ var (
 			archiveImagesFlag(!hashrelease, envArchiveImages, envBuildArchiveImages, envReleaseArchiveImages),
 			binariesFlag,
 			helmChartsFlag(envBuildCharts, envReleaseCharts),
-			helmIndexFlag(envHelmIndexLegacy, envBuildHelmIndex, envReleaseHelmIndex),
 			tarballFlag,
 			windowsArchiveFlag(envBuildWindowsArchive, envReleaseWindowsArchive),
 		}
 		if hashrelease {
-			f = append(f, releaseNotesFlag, e2eBinariesFlag)
+			f = append(f, helmIndexFlag(envHelmIndexLegacy, envBuildHelmIndex, envReleaseHelmIndex), releaseNotesFlag, e2eBinariesFlag)
 		}
 		return f
 	}
@@ -616,7 +615,6 @@ var (
 			return f
 		}
 		return append(f,
-			helmIndexFlag(envHelmIndexLegacy, envPublishHelmIndex, envReleaseHelmIndex),
 			gitRefFlag,
 			createGithubReleaseFlag,
 			draftGithubReleaseFlag)

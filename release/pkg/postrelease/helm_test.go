@@ -80,6 +80,7 @@ func TestHelmCharts(t *testing.T) {
 
 	t.Run("index", func(t *testing.T) {
 		t.Parallel()
+		runWhen(t, skipGitHubRelease && downloadURL == "", actionRelease, actionHashrelease)
 		if chartIndexURL == "" {
 			t.Skip("no -chart-index-url given")
 		}

@@ -203,33 +203,6 @@ func TestVariants(t *testing.T) {
 			})
 		}
 	})
-
-	t.Run("narrow", func(t *testing.T) {
-		all := []Variant{{Name: standardVariant}, {Name: "alt"}}
-		for _, tc := range []struct {
-			name  string
-			names []string
-			want  []Variant
-		}{
-			{name: "no names leaves the set whole", want: all},
-			{name: "one name", names: []string{"alt"}, want: []Variant{{Name: "alt"}}},
-			{name: "every name", names: []string{standardVariant, "alt"}, want: all},
-			{name: "unknown name", names: []string{"nope"}},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				got := Narrow(all, tc.names)
-				if len(tc.want) == 0 {
-					if len(got) != 0 {
-						t.Errorf("expected empty, got %v", got)
-					}
-					return
-				}
-				if diff := cmp.Diff(tc.want, got); diff != "" {
-					t.Errorf("Narrow() mismatch (-want +got):\n%s", diff)
-				}
-			})
-		}
-	})
 }
 
 func TestCalicoEnv(t *testing.T) {

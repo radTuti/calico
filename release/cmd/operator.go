@@ -47,6 +47,43 @@ var operatorPublishOptions = func(c *cli.Command, logsDir string) []operator.Pub
 	}
 }
 
+func operatorBuildDriver(c *cli.Command, o operator.Operator, variants []operator.Variant, hashrelease bool, logsDir string) operator.Driver {
+	d := operator.Driver{Operator: o, Skip: !c.Bool(operatorFlagName)}
+	if d.Skip {
+		return d
+	}
+	d.Do = func() error {
+		return operator.Build(o, variants, hashrelease, operatorBuildOptions(c, logsDir)...)
+	}
+	d.Verify = func() error {
+		return operator.Built(o, variants, operatorBuildOptions(c, logsDir)...)
+	}
+	return d
+}
+
+func operatorPublishDriver(c *cli.Command, o operator.Operator, variants []operator.Variant, hashrelease bool, recordsDir, logsDir string) operator.Driver {
+	d := operator.Driver{Operator: o, Skip: !c.Bool(operatorFlagName)}
+	if d.Skip {
+		return d
+	}
+	if c.Bool(validationFlag.Name) {
+		d.Preflight = func() error {
+			return operator.CanPublish(o,
+				operator.WithRunner(commandRunner),
+				operator.WithArches(c.StringSlice(archFlag.Name)...))
+		}
+	}
+	d.Do = func() error {
+		return operator.Publish(o, variants, recordsDir, hashrelease, operatorPublishOptions(c, logsDir)...)
+	}
+	d.Verify = func() error {
+		return operator.Published(o, variants, recordsDir,
+			operator.WithArches(c.StringSlice(archFlag.Name)...),
+			operator.WithResolver(registryDigestResolver))
+	}
+	return d
+}
+
 var operatorRegistry = func(c *cli.Command) string {
 	return cmp.Or(c.String(operatorRegistryFlag.Name), registry.DefaultOperatorRegistry)
 }
@@ -119,6 +156,7 @@ func operatorPinRepo(repo *github.LocalRepo) pinnedversion.Repo {
 		Component: operator.ComponentName,
 		Dir:       repo.Dir(),
 		Branch:    repo.Branch,
+		Clone:     repo.Clone,
 	}
 }
 
