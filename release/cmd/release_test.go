@@ -20,6 +20,8 @@ import (
 	"testing"
 
 	cli "github.com/urfave/cli/v3"
+
+	"github.com/projectcalico/calico/release/internal/command"
 )
 
 func TestBuildStepFlags(t *testing.T) {
@@ -34,6 +36,45 @@ func TestBuildStepFlags(t *testing.T) {
 			got := slices.Contains(buildStepFlags(tc.hashrelease), cli.Flag(releaseNotesFlag))
 			if got != tc.hashrelease {
 				t.Errorf("--%s offered = %v, want %v", releaseNotesFlag.Name, got, tc.hashrelease)
+			}
+		})
+	}
+}
+
+func TestReleaseNotesVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		args    []string
+		want    string
+		wantErr bool
+	}{
+		{name: "the next release from git", want: "v3.30.1"},
+		{name: "the version it is given", args: []string{"--version", "v3.29.4"}, want: "v3.29.4"},
+		{name: "a given version without the v", args: []string{"--version", "3.29.4"}, want: "v3.29.4"},
+		{name: "not a version", args: []string{"--version", "latest"}, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prev := commandRunner
+			commandRunner = &command.Recorder{Reply: func(command.Call) (string, error) {
+				return "v3.30.1-0.dev-12-gabcdef123456", nil
+			}}
+			t.Cleanup(func() { commandRunner = prev })
+
+			var got string
+			var err error
+			cmd := &cli.Command{
+				Flags: freshFlags([]cli.Flag{devTagSuffixFlag, versionFlag}),
+				Action: func(_ context.Context, c *cli.Command) error {
+					v, verErr := releaseNotesVersion(c)
+					got, err = v.String(), verErr
+					return nil
+				},
+			}
+			if runErr := cmd.Run(context.Background(), append([]string{"notes"}, tc.args...)); runErr != nil {
+				t.Fatal(runErr)
+			}
+			if (err != nil) != tc.wantErr || got != tc.want {
+				t.Errorf("releaseNotesVersion() = %q, %v, want %q, error %v", got, err, tc.want, tc.wantErr)
 			}
 		})
 	}

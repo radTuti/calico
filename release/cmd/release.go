@@ -60,17 +60,12 @@ var releaseSubCommands = func(cfg *Config) []*cli.Command {
 		// Build release notes prior to a release.
 		{
 			Name:  "generate-release-notes",
-			Usage: "Generate release notes for the next release",
-			Flags: []cli.Flag{orgFlag, devTagSuffixFlag},
+			Usage: "Generate release notes for a version",
+			Flags: []cli.Flag{orgFlag, devTagSuffixFlag, versionFlag},
 			Action: func(_ context.Context, c *cli.Command) error {
 				configureLogging("release-notes.log")
 
-				// Determine the versions to use for the release.
-				gitVer, err := version.GitVersion(commandRunner)
-				if err != nil {
-					return err
-				}
-				ver, err := version.DetermineReleaseVersion(gitVer, c.String(devTagSuffixFlag.Name))
+				ver, err := releaseNotesVersion(c)
 				if err != nil {
 					return err
 				}
@@ -303,6 +298,17 @@ func releaseBuildFlags() []cli.Flag {
 		planFlag,
 		skipFlag(calico.BuildSteps()))
 	return f
+}
+
+func releaseNotesVersion(c *cli.Command) (version.Version, error) {
+	if v := c.String(versionFlag.Name); v != "" {
+		return version.New(v)
+	}
+	gitVer, err := version.GitVersion(commandRunner)
+	if err != nil {
+		return version.Version{}, err
+	}
+	return version.DetermineReleaseVersion(gitVer, c.String(devTagSuffixFlag.Name))
 }
 
 // releasePublishFlags returns the flags for release publish command.

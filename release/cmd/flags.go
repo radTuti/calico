@@ -109,6 +109,12 @@ var (
 		Sources:  cli.NewValueSourceChain(cli.EnvVar("DEV_TAG_SUFFIX"), defaults.MK(defaults.KeyDevTagSuffix)),
 		Value:    defaults.Builtin(defaults.KeyDevTagSuffix),
 	}
+	versionFlag = &cli.StringFlag{
+		Name:     "version",
+		Category: gitCategory,
+		Usage:    "The release version, such as v3.32.5. Read from git when unset",
+		Sources:  cli.EnvVars("VERSION"),
+	}
 	mainBranchFlag = &cli.StringFlag{
 		Name:     "main-branch",
 		Category: gitCategory,

@@ -272,7 +272,8 @@ make release-notes
 ```
 
 This needs `GITHUB_TOKEN` set and writes
-`release-notes/<VERSION>-release-notes.md`.
+`release-notes/<VERSION>-release-notes.md`. The version is the next release. For
+another one, add `VERSION=vX.Y.Z`.
 
 A merged PR's note is included only if the PR:
 
@@ -287,19 +288,18 @@ gh pr list -R projectcalico/calico --state merged \
   --search 'milestone:"Calico vX.Y.Z"'
 ```
 
-The generated file opens with the date and two placeholder headings,
-`#### Headline feature 1` and `#### Headline feature 2`. Every PR then lands
-under `#### Other changes`, one line each with its link and author, and
-`#### Bug fixes` is left empty. When editing:
+The generated file opens with the date. PRs with the `kind/bug` label go under
+`#### Bug fixes`, and the rest under `#### Other changes`. Each note is one line
+with its link and author. A PR with a bulleted note gets one line per bullet.
+When editing:
 
-- For a `vX.Y.0` release, replace the placeholders with one
-  `#### Headline features` heading. Give each major feature a `#####` heading
-  that links its PR, and a short paragraph on what it does for users.
+- For a `vX.Y.0` release, add a `#### Headline features` heading after the date.
+  Give each major feature a `#####` heading that links its PR, and a short
+  paragraph on what it does for users.
 - Say in that paragraph if the feature breaks, deprecates, or changes existing
   behaviour, or needs a step before a downgrade.
-- For a patch, delete the placeholders.
-- Move each bug fix from `Other changes` to `Bug fixes`. Fix wording, not
-  layout.
+- Move any bug fix without the label from `Other changes` to `Bug fixes`. Fix
+  wording, not layout.
 
 For the expected format, see the [v3.33.0 notes
 (minor)](https://github.com/projectcalico/calico/blob/release-v3.33/release-notes/v3.33.0-release-notes.md)
