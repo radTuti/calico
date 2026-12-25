@@ -529,5 +529,5 @@ update-pins: update-go-build-pin update-calico-base-pin
 bin/gotestsum:
 	@GOBIN=$(REPO_ROOT)/bin go install gotest.tools/gotestsum@$(GOTESTSUM_VERSION)
 
-postrelease-checks release-validate: release/bin/release bin/gotestsum
+postrelease-checks release-validate: release/bin/release bin/helm bin/gotestsum
 	@release/bin/release release validate
