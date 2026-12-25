@@ -56,7 +56,7 @@ func TestOperatorSteps(t *testing.T) {
 			var build, publish, published, canPublish func() error
 			c := &cli.Command{
 				Name:  "build",
-				Flags: append([]cli.Flag{operatorFlag()}, freshFlags([]cli.Flag{validationFlag})...),
+				Flags: append([]cli.Flag{operatorFlag(true)}, freshFlags([]cli.Flag{validationFlag})...),
 				Action: func(_ context.Context, c *cli.Command) error {
 					build = operatorBuild(c, operator.Operator{}, operatorVariants(c), false, t.TempDir())
 					publish = operatorPublish(c, operator.Operator{}, operatorVariants(c), false, t.TempDir(), t.TempDir())
@@ -99,6 +99,15 @@ func TestReleaseValidate(t *testing.T) {
 			name: "checks the operator image it is given",
 			args: []string{"--operator-registry", "example.com", "--operator-image", "mine/operator"},
 			want: []string{"-operator-registry=example.com", "-operator-image=mine/operator"},
+		},
+		{
+			name: "checks everything by default",
+			want: []string{"-skip-operator=false", "-skip-github-release=false"},
+		},
+		{
+			name: "skips what a draft release cannot pass yet",
+			args: []string{"--no-operator", "--no-github-release"},
+			want: []string{"-skip-operator=true", "-skip-github-release=true"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

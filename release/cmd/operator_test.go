@@ -197,7 +197,7 @@ func TestOperatorFlags(t *testing.T) {
 						return operatorCanPublish(c, o)()
 					},
 				}
-				args := []string{"publish", "--architecture", "amd64", "--architecture", "arm64"}
+				args := []string{"publish", "--operator", "--architecture", "amd64", "--architecture", "arm64"}
 				if err := cmd.Run(context.Background(), args); err != nil {
 					t.Fatalf("run: %v", err)
 				}
@@ -265,9 +265,10 @@ func TestOperatorFlags(t *testing.T) {
 			args     []string
 			wantRepo bool
 		}{
-			{name: "build", flags: releaseBuildFlags(), wantRepo: true},
-			{name: "publish", flags: releasePublishFlags(), wantRepo: true},
-			{name: "without the operator", flags: releasePublishFlags(), args: []string{"--operator=false"}},
+			{name: "build", flags: releaseBuildFlags(), args: []string{"--operator"}, wantRepo: true},
+			{name: "publish", flags: releasePublishFlags(), args: []string{"--operator"}, wantRepo: true},
+			{name: "not in a build by default", flags: releaseBuildFlags()},
+			{name: "not in a publish by default", flags: releasePublishFlags()},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				cfg := &Config{RepoRootDir: fakeRepo(t, "v3.34.0"), TmpDir: "/tmp/release"}
@@ -341,7 +342,7 @@ func TestOperatorRepo(t *testing.T) {
 		}
 		return got
 	}
-	withOperator := append(slices.Clone(operatorGitFlags), operatorFlag())
+	withOperator := append(slices.Clone(operatorGitFlags), operatorFlag(true))
 
 	t.Run("follows the flags", func(t *testing.T) {
 		got := repo(t, withOperator, "--operator-org", "example", "--operator-repo", "op", "--operator-branch", "release-v1.44", "--operator-remote", "up")
@@ -481,7 +482,7 @@ func TestOperatorCheckout(t *testing.T) {
 		var got *github.LocalRepo
 		var err error
 		cmd := &cli.Command{
-			Flags: freshFlags(append(slices.Clone(operatorGitFlags), operatorFlag())),
+			Flags: freshFlags(append(slices.Clone(operatorGitFlags), operatorFlag(true))),
 			Action: func(_ context.Context, c *cli.Command) error {
 				got, err = operatorCheckout(&Config{TmpDir: tmp}, c)
 				return nil

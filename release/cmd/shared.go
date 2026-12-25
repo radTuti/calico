@@ -296,7 +296,7 @@ type postreleaseChecks struct {
 	Images, Registries, HelmRegistries                            []string
 	OperatorRegistry, OperatorImage                               string
 	DownloadURL, ChartIndexURL                                    string
-	SkipImages, SkipOperator, SkipCharts                          bool
+	SkipImages, SkipOperator, SkipCharts, SkipGitHubRelease       bool
 }
 
 // args runs only the checks' own package: a package under it would reject these flags.
@@ -328,6 +328,7 @@ func (p postreleaseChecks) args() ([]string, error) {
 		fmt.Sprintf("-skip-images=%t", p.SkipImages),
 		fmt.Sprintf("-skip-operator=%t", p.SkipOperator),
 		fmt.Sprintf("-skip-charts=%t", p.SkipCharts),
+		fmt.Sprintf("-skip-github-release=%t", p.SkipGitHubRelease),
 	}
 	for _, r := range p.Registries {
 		args = append(args, "-registry="+r)

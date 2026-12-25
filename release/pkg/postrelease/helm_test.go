@@ -26,6 +26,7 @@ func TestHelmCharts(t *testing.T) {
 
 	t.Run("download", func(t *testing.T) {
 		t.Parallel()
+		runWhen(t, skipGitHubRelease && downloadURL == "", actionRelease, actionHashrelease)
 		for _, name := range charts.All() {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()

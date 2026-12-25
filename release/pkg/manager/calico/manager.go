@@ -565,6 +565,7 @@ func (r *CalicoManager) BuildMetadata(dir string) error {
 		return fmt.Errorf("images metadata: %w", err)
 	}
 	if hasOperator {
+		d.Require = r.operator.Do != nil
 		if components[r.operatorImage], err = operator.Metadata(r.recordsDir, op, d); err != nil {
 			return fmt.Errorf("operator metadata: %w", err)
 		}

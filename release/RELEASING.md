@@ -168,18 +168,59 @@ You need them for the steps you run yourself.
    release"). The job runs `make release`, `make release-publish`,
    `make publish-openstack`, then `make postrelease-checks`.
 
+   The GitHub release stays a draft and the operator is not out yet. So these
+   checks skip the operator, the release assets, and the files downloaded from
+   the release.
+
    **Check:**
    - The job passed.
-   - `gh release view vX.Y.Z -R projectcalico/calico` shows a published
-     release with its assets. It is marked latest only if it is newer than the
-     previous latest release.
+   - `gh release view vX.Y.Z -R projectcalico/calico` shows a draft release
+     with its assets.
    - `docker buildx imagetools inspect quay.io/calico/calico:vX.Y.Z` finds the
      image.
 
    **If it fails:** fix the cause and run the job again on the same commit.
    Publish is safe to repeat: it skips what is already published.
 
-### 3. Merge the release PR
+### 3. Release the operator
+
+The operator is released from its own repository. Its release PR needs the
+`vX.Y.Z` tag and images from step 2.
+
+1. **Run (Manual):** find the operator version, `vA.B.C`, that this release
+   uses.
+
+   ```sh
+   git show vX.Y.Z:manifests/tigera-operator.yaml | grep 'operator:v'
+   ```
+
+2. **Run (Manual):** in a `tigera/operator` checkout on `release-vA.B`, open the
+   operator's release PR.
+
+   ```sh
+   make release-prep VERSION=vA.B.C CALICO_VERSION=vX.Y.Z
+   ```
+
+   Then follow "Releasing" in that branch's
+   [RELEASING.md](https://github.com/tigera/operator/blob/master/RELEASING.md)
+   to merge the PR, push the tag, and publish the operator's GitHub release.
+
+   **Check:** `docker buildx imagetools inspect quay.io/tigera/operator:vA.B.C`
+   finds the image.
+
+### 4. Publish the GitHub release
+
+1. **Run (Manual):** publish the draft. Use `--latest=true` only if this is the
+   highest released version.
+
+   ```sh
+   gh release edit vX.Y.Z -R projectcalico/calico --draft=false --latest=false
+   ```
+
+   **Check:** `gh release view vX.Y.Z -R projectcalico/calico` shows a published
+   release.
+
+### 5. Merge the release PR
 
 1. **Run (Manual):** merge the `build-vX.Y.Z` PR with a merge commit, then
    delete the branch.
@@ -199,9 +240,8 @@ You need them for the steps you run yourself.
 
 ### After the release
 
-1. **Run (Manual):** if the release job's `post-release-checks` step failed,
-   fix the cause. Then start the post-release job on `release-vX.Y` to check
-   again.
+1. **Run (Manual):** start the post-release job on `release-vX.Y`. It runs every
+   check, including the ones the release job skipped.
 
    **Check:** the post-release checks passed.
 2. **Run (Manual):** start e2e tests against the released version.

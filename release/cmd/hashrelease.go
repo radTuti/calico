@@ -347,7 +347,7 @@ var hashreleaseBuildFlags = func() []cli.Flag {
 	f = append(f,
 		registryFlag,
 		archFlag)
-	f = append(f, operatorBuildCommandFlags...)
+	f = append(f, operatorBuildCommandFlags(true)...)
 	f = append(f,
 		branchCheckFlag,
 		validationFlag,
@@ -405,7 +405,7 @@ var hashreleasePublishFlags = func() []cli.Flag {
 		planFlag,
 		skipFlag(calico.HashreleasePublishSteps()),
 	)
-	f = append(f, operatorPublishCommandFlags...)
+	f = append(f, operatorPublishCommandFlags(true)...)
 	f = append(f, imageScanFlags...)
 	return f
 }

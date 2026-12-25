@@ -303,16 +303,22 @@ var (
 		operatorRemoteFlag, operatorOrgFlag, operatorRepoFlag,
 		operatorBranchFlag, operatorDevTagSuffixFlag,
 	}
-	operatorBuildCommandFlags = append(
-		slices.Clone(operatorGitFlags),
-		operatorRegistryFlag, operatorImageFlag,
-		operatorFlag(envBuildOperator, envReleaseOperator),
-	)
-	operatorPublishCommandFlags = append(
-		slices.Clone(operatorGitFlags),
-		operatorRegistryFlag, operatorImageFlag,
-		operatorFlag(envPublishOperator, envReleaseOperator),
-	)
+	// The operator's own release needs this release's tag and images, so a
+	// release leaves it out by default.
+	operatorBuildCommandFlags = func(hashrelease bool) []cli.Flag {
+		return append(
+			slices.Clone(operatorGitFlags),
+			operatorRegistryFlag, operatorImageFlag,
+			operatorFlag(hashrelease, envBuildOperator, envReleaseOperator),
+		)
+	}
+	operatorPublishCommandFlags = func(hashrelease bool) []cli.Flag {
+		return append(
+			slices.Clone(operatorGitFlags),
+			operatorRegistryFlag, operatorImageFlag,
+			operatorFlag(hashrelease, envPublishOperator, envReleaseOperator),
+		)
+	}
 
 	operatorOrgFlag = &cli.StringFlag{
 		Name:     "operator-org",
@@ -363,17 +369,18 @@ var (
 		Sources:  cli.EnvVars("OPERATOR_IMAGE"),
 	}
 
-	operatorFlagName   = "operator"
-	envBuildOperator   = "BUILD_OPERATOR"
-	envPublishOperator = "PUBLISH_OPERATOR"
-	envReleaseOperator = "RELEASE_OPERATOR"
-	operatorFlag       = func(envVars ...string) *cli.BoolWithInverseFlag {
+	operatorFlagName    = "operator"
+	envBuildOperator    = "BUILD_OPERATOR"
+	envPublishOperator  = "PUBLISH_OPERATOR"
+	envReleaseOperator  = "RELEASE_OPERATOR"
+	envValidateOperator = "VALIDATE_OPERATOR"
+	operatorFlag        = func(value bool, envVars ...string) *cli.BoolWithInverseFlag {
 		return &cli.BoolWithInverseFlag{
 			Name:     operatorFlagName,
 			Category: operatorCategory,
 			Usage:    "Include Tigera operator in the release steps",
 			Sources:  cli.EnvVars(envVars...),
-			Value:    true,
+			Value:    value,
 		}
 	}
 )
@@ -573,12 +580,13 @@ const (
 	envReleaseNotes       = "RELEASE_NOTES"
 
 	// Publish-only.
-	envPublishGitRefLegacy = "PUBLISH_GIT_TAG"
-	envPublishGitRef       = "PUBLISH_GIT_REF"
-	envReleaseGitRef       = "RELEASE_GIT_REF"
-	envCreateGithubRelease = "CREATE_GITHUB_RELEASE"
-	envReleaseGithubCreate = "RELEASE_GITHUB_CREATE"
-	envDraftGithubRelease  = "DRAFT_GITHUB_RELEASE"
+	envPublishGitRefLegacy   = "PUBLISH_GIT_TAG"
+	envPublishGitRef         = "PUBLISH_GIT_REF"
+	envReleaseGitRef         = "RELEASE_GIT_REF"
+	envCreateGithubRelease   = "CREATE_GITHUB_RELEASE"
+	envReleaseGithubCreate   = "RELEASE_GITHUB_CREATE"
+	envDraftGithubRelease    = "DRAFT_GITHUB_RELEASE"
+	envValidateGithubRelease = "VALIDATE_GITHUB_RELEASE"
 )
 
 var (
@@ -610,7 +618,7 @@ var (
 		return append(f,
 			helmIndexFlag(envHelmIndexLegacy, envPublishHelmIndex, envReleaseHelmIndex),
 			gitRefFlag,
-			githubReleaseFlag,
+			createGithubReleaseFlag,
 			draftGithubReleaseFlag)
 	}
 
@@ -756,22 +764,26 @@ var (
 		Sources:  cli.EnvVars(envDraftGithubRelease),
 		Value:    true,
 	}
-	githubReleaseFlag = &cli.BoolWithInverseFlag{
-		Name:     "github-release",
-		Category: stepControlCategory,
-		Usage:    "Create the GitHub release",
-		Sources:  cli.EnvVars(envCreateGithubRelease, envReleaseGithubCreate),
-		Value:    true,
-		Action: func(_ context.Context, _ *cli.Command, b bool) error {
-			if !b {
+	githubReleaseFlag = func(usage string, envVars ...string) *cli.BoolWithInverseFlag {
+		return &cli.BoolWithInverseFlag{
+			Name:     "github-release",
+			Category: stepControlCategory,
+			Usage:    usage,
+			Sources:  cli.EnvVars(envVars...),
+			Value:    true,
+			Action: func(_ context.Context, _ *cli.Command, b bool) error {
+				if !b {
+					return nil
+				}
+				if !github.Authenticated(commandRunner) {
+					return fmt.Errorf("the GitHub release needs GitHub authentication")
+				}
 				return nil
-			}
-			if !github.Authenticated(commandRunner) {
-				return fmt.Errorf("publishing a release needs GitHub authentication")
-			}
-			return nil
-		},
+			},
+		}
 	}
+	createGithubReleaseFlag   = githubReleaseFlag("Create the GitHub release", envCreateGithubRelease, envReleaseGithubCreate)
+	validateGithubReleaseFlag = githubReleaseFlag("Check the published GitHub release", envValidateGithubRelease)
 )
 
 func inverseFlagName(name string) string {

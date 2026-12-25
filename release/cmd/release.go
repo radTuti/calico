@@ -191,7 +191,7 @@ var releaseSubCommands = func(cfg *Config) []*cli.Command {
 					calico.WithHelmCharts(c.Bool(helmChartsFlagName)),
 					calico.WithHelmIndex(c.Bool(helmIndexFlagName)),
 					calico.WithGitRef(c.Bool(gitRefFlag.Name)),
-					calico.WithGithubRelease(c.Bool(githubReleaseFlag.Name)),
+					calico.WithGithubRelease(c.Bool(createGithubReleaseFlag.Name)),
 					calico.WithDraftRelease(c.Bool(draftGithubReleaseFlag.Name)),
 					calico.WithValidation(c.Bool(validationFlag.Name)),
 					calico.WithReleaseBranchValidation(c.Bool(branchCheckFlag.Name)),
@@ -236,7 +236,7 @@ func releasePrepCommand(cfg *Config) *cli.Command {
 	flags := append(slices.Clone(productFlags), operatorGitFlags...)
 	flags = append(
 		flags,
-		operatorFlag(),
+		operatorFlag(true),
 		branchCheckFlag,
 		validationFlag,
 		localFlag,
@@ -302,7 +302,7 @@ func releasePrepCommand(cfg *Config) *cli.Command {
 // releaseBuildFlags returns the flags for release build command.
 func releaseBuildFlags() []cli.Flag {
 	f := append(slices.Clone(productFlags), buildStepFlags(false)...)
-	f = append(f, operatorBuildCommandFlags...)
+	f = append(f, operatorBuildCommandFlags(false)...)
 	f = append(f,
 		registryFlag,
 		archFlag,
@@ -367,7 +367,7 @@ func operatorPublish(c *cli.Command, o operator.Operator, variants []operator.Va
 // releasePublishFlags returns the flags for release publish command.
 func releasePublishFlags() []cli.Flag {
 	f := append(slices.Clone(productFlags), publishStepFlags(false)...)
-	f = append(f, operatorPublishCommandFlags...)
+	f = append(f, operatorPublishCommandFlags(false)...)
 	f = append(
 		f,
 		registryFlag,
@@ -402,7 +402,9 @@ var releaseValidationFlags = []cli.Flag{
 	registryFlag,
 	operatorRegistryFlag,
 	operatorImageFlag,
+	operatorFlag(true, envValidateOperator),
 	helmRegistryFlag,
+	validateGithubReleaseFlag,
 }
 
 var releaseValidationAction = func(cfg *Config) func(ctx context.Context, c *cli.Command) error {
@@ -426,19 +428,21 @@ var releaseValidationAction = func(cfg *Config) func(ctx context.Context, c *cli
 			helmRegs = registry.DefaultHelmRegistries
 		}
 		return runPostreleaseChecks(cfg, postreleaseChecks{
-			Action:           release,
-			ReleaseVersion:   ver.String(),
-			OperatorVersion:  operatorVer.String(),
-			FlannelVersion:   pinnedversion.FlannelComponent.Version,
-			Org:              c.String(orgFlag.Name),
-			Repo:             c.String(repoFlag.Name),
-			Remote:           c.String(repoRemoteFlag.Name),
-			Images:           imgs,
-			Registries:       regs,
-			OperatorRegistry: operatorRegistry(c),
-			OperatorImage:    operatorImage(c),
-			HelmRegistries:   helmRegs,
-			ChartIndexURL:    charts.DefaultRepoURL,
+			Action:            release,
+			ReleaseVersion:    ver.String(),
+			OperatorVersion:   operatorVer.String(),
+			FlannelVersion:    pinnedversion.FlannelComponent.Version,
+			Org:               c.String(orgFlag.Name),
+			Repo:              c.String(repoFlag.Name),
+			Remote:            c.String(repoRemoteFlag.Name),
+			Images:            imgs,
+			Registries:        regs,
+			OperatorRegistry:  operatorRegistry(c),
+			OperatorImage:     operatorImage(c),
+			HelmRegistries:    helmRegs,
+			ChartIndexURL:     charts.DefaultRepoURL,
+			SkipOperator:      !c.Bool(operatorFlagName),
+			SkipGitHubRelease: !c.Bool(validateGithubReleaseFlag.Name),
 		})
 	}
 }

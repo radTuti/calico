@@ -56,6 +56,7 @@ func TestGitHub(t *testing.T) {
 
 	t.Run("release assets", func(t *testing.T) {
 		t.Parallel()
+		runWhen(t, skipGitHubRelease, actionRelease)
 		release, resp, err := githubClient().Repositories.GetReleaseByTag(ctx, githubRepo.Owner, githubRepo.Name, releaseVersion)
 		if err != nil {
 			t.Fatalf("getting release %s: %v", releaseVersion, err)

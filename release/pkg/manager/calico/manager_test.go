@@ -2739,6 +2739,7 @@ func TestBuildMetadata(t *testing.T) {
 		}
 	}
 	newManager := func(t *testing.T) *CalicoManager {
+		t.Helper()
 		f := newFakeRunner()
 		f.on("git rev-parse --abbrev-ref HEAD", "release-v3.30\n", nil)
 		f.on("git rev-parse HEAD", "0123456789abcdef0123456789abcdef01234567\n", nil)
@@ -2847,6 +2848,36 @@ func TestBuildMetadata(t *testing.T) {
 		if _, err := build(t, newManager(t)); err == nil || !strings.Contains(err.Error(), nodeRef) {
 			t.Errorf("err = %v, want it to name %s", err, nodeRef)
 		}
+	})
+
+	t.Run("an unpublished operator", func(t *testing.T) {
+		unpublished := func(t *testing.T) *CalicoManager {
+			t.Helper()
+			r := newManager(t)
+			r.recordsDir = t.TempDir()
+			record(t, r.recordsDir, images.PublishStep, nodeRef+"@"+nodeDigest)
+			return r
+		}
+		t.Run("leaves its digest out when the release leaves it out", func(t *testing.T) {
+			got, err := build(t, unpublished(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := map[string]outputs.Component{
+				"node":                 {Version: "v3.30.0", Image: nodeRef, Digest: nodeDigest},
+				registry.OperatorImage: {Version: "v1.38.0", Image: opRef},
+			}
+			if diff := cmp.Diff(want, got.Components); diff != "" {
+				t.Errorf("components (-want +got):\n%s", diff)
+			}
+		})
+		t.Run("fails a release that includes it", func(t *testing.T) {
+			r := unpublished(t)
+			r.operator.Do = func() error { return nil }
+			if _, err := build(t, r); err == nil || !strings.Contains(err.Error(), opRef) {
+				t.Errorf("err = %v, want it to name %s", err, opRef)
+			}
+		})
 	})
 
 	t.Run("a hashrelease leaves an unpublished digest out", func(t *testing.T) {

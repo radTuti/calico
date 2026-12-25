@@ -422,6 +422,19 @@ func TestPostreleaseChecksArgs(t *testing.T) {
 			t.Errorf("args %v: want package . and not ./...", args)
 		}
 	})
+	t.Run("passes each skip", func(t *testing.T) {
+		p := base
+		p.SkipImages, p.SkipOperator, p.SkipCharts, p.SkipGitHubRelease = true, true, true, true
+		args, err := p.args()
+		if err != nil {
+			t.Fatalf("args: %v", err)
+		}
+		for _, want := range []string{"-skip-images=true", "-skip-operator=true", "-skip-charts=true", "-skip-github-release=true"} {
+			if !slices.Contains(args, want) {
+				t.Errorf("args %v: missing %s", args, want)
+			}
+		}
+	})
 	t.Run("passes the action and each run registry", func(t *testing.T) {
 		p := base
 		p.Registries = []string{"example.com/custom"}
