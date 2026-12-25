@@ -23,6 +23,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/docs"
@@ -49,6 +50,8 @@ const (
 
 	// The repository's own helm, so every run uses the same version.
 	helmBinary = "./bin/helm"
+
+	craneBinary = "./bin/crane"
 )
 
 // The charts a release ships, and where the product serves them from.
@@ -142,6 +145,12 @@ func (c Chart) Version() string {
 // Chart.yaml version, which is the product version.
 func (c Chart) Ref(reg, name string) string {
 	return unit{chart: name, registry: reg}.repo() + ":" + c.ProductVersion
+}
+
+// semverRef is Ref at a tag helm can match a version against. A leading "v" is
+// not valid semver.
+func (c Chart) semverRef(reg, name string) string {
+	return unit{chart: name, registry: reg}.repo() + ":" + strings.TrimPrefix(c.ProductVersion, "v")
 }
 
 // FileName is the file one chart is packaged into.

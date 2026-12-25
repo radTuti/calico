@@ -541,6 +541,65 @@ func TestPublishPushesEveryChartToEveryRegistry(t *testing.T) {
 	}
 }
 
+func TestPublishAddsASemverTag(t *testing.T) {
+	const reg = "quay.test/charts"
+	for _, tc := range []struct {
+		name    string
+		version string
+		want    [][]string
+	}{
+		{
+			name:    "a release",
+			version: "v3.30.0",
+			want:    [][]string{{"copy", reg + "/chart-one:v3.30.0", reg + "/chart-one:3.30.0"}},
+		},
+		{
+			name:    "a version already in semver form",
+			version: "3.30.0",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := testChart(t)
+			c.ProductVersion, c.Names = tc.version, []string{"chart-one"}
+			writeCharts(t, c, c.Names...)
+			f := newFakeRunner(nil)
+			if err := Publish(c, []string{reg}, t.TempDir(), true, WithRunner(f), WithResolver(resolvesAny())); err != nil {
+				t.Fatalf("Publish: %v", err)
+			}
+			var got [][]string
+			for _, call := range f.callsTo(craneBinary) {
+				got = append(got, call.Args)
+			}
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("crane calls (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestPublishResumeAddsAMissingSemverTag(t *testing.T) {
+	c := publishable(t)
+	f := newFakeRunner(nil)
+	records := recordsWith(t, "quay.test/charts/chart-one@sha256:aaa", "quay.test/charts/chart-two@sha256:aaa")
+	resolve := func(ref string) (string, bool, error) {
+		if strings.HasSuffix(ref, "/chart-one:3.30.0") {
+			return "", false, nil
+		}
+		return "sha256:aaa", true, nil
+	}
+
+	if err := Pushed(c, []string{"quay.test/charts"}, records, WithRunner(f), WithResolver(resolve)); err == nil || !strings.Contains(err.Error(), "chart-one") {
+		t.Errorf("Pushed() = %v, want it to name chart-one", err)
+	}
+	if err := Publish(c, []string{"quay.test/charts"}, records, true, WithRunner(f), WithResolver(resolve)); err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+	calls := f.callsTo(craneBinary)
+	if len(calls) != 1 || !slices.Contains(calls[0].Args, "quay.test/charts/chart-one:3.30.0") {
+		t.Errorf("crane calls = %v, want one for chart-one", calls)
+	}
+}
+
 func TestPublishRetriesAFailedPush(t *testing.T) {
 	c := publishable(t)
 	f := newFakeRunner(map[string]int{"chart-one-v3.30.0.tgz oci://quay.test/charts": 1})

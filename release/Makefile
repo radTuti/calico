@@ -102,7 +102,7 @@ hashrelease: hashrelease-build hashrelease-publish
 hashrelease-build: bin/release
 	@bin/release hashrelease build
 
-hashrelease-publish: bin/release ../bin/helm
+hashrelease-publish: bin/release ../bin/helm bin/crane
 	@bin/release hashrelease publish
 
 # Ensures gotestsum is in the bin dir relative to repo root
