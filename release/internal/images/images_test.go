@@ -1020,28 +1020,23 @@ func TestPublishSkipsAlreadyPublishedUnits(t *testing.T) {
 	}
 }
 
-// A lookup that fails reaches no verdict, so the unit is published rather than
-// aborting a resume that a flaky registry would otherwise stop.
+// A failed lookup says nothing about what is published, so publishing over it
+// could move a released tag.
 func TestPublishOnUnresolvableDigest(t *testing.T) {
 	f := imageNameRunner{images: "whisker"}.runner()
 	resolve := func(string) (string, bool, error) {
 		return "", false, errors.New("unauthorized")
 	}
-	// Recording resolves too, so this records nowhere to isolate the resume.
 	err := Publish(testRepoRoot, testVersion, oneStandardVariant("whisker"), "", true, resolve,
 		WithRunner(f), WithRegistries("quay.io/calico"),
 		WithResume([]string{"quay.io/calico/whisker@sha256:aaa"}))
-	if err != nil {
-		t.Fatalf("Publish: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "resolving quay.io/calico/whisker") || !strings.Contains(err.Error(), "unauthorized") {
+		t.Errorf("Publish() = %v, want the failed lookup", err)
 	}
-	var published bool
 	for _, c := range f.Calls() {
 		if slices.Contains(c.Args, "release-publish") {
-			published = true
+			t.Errorf("published after a failed lookup: %v", c)
 		}
-	}
-	if !published {
-		t.Errorf("a failed lookup skipped the unit instead of publishing it: %v", f.Calls())
 	}
 }
 

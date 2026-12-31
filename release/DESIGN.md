@@ -133,7 +133,8 @@ repeating it costs nothing.
   reported. A partial run is the one whose record decides what a resume still
   has to do.
 - On a rerun, a verb skips what the record and the registry both show as
-  published. A failed registry lookup is not proof that something is missing.
+  published. A failed registry lookup is not proof that something is missing,
+  so it stops the publish.
 - A dry run records nothing. It reached no registry, so a record would claim
   images that do not exist.
 - Code that changes the git tree during a build puts it back before the run

@@ -679,10 +679,7 @@ func unitState(s settings, u unit, recorded registry.RecordedDigests) (done bool
 				image := fmt.Sprintf("%s:%s", repo, tag)
 				got, exists, err := s.resolve(image)
 				if err != nil {
-					// A failed lookup says nothing about what is published.
-					s.Logger().WithError(err).WithField("image", image).
-						Warn("Could not resolve digest, will publish")
-					return false, nil
+					return false, fmt.Errorf("resolving %s: %w", image, err)
 				}
 				if !exists {
 					return false, nil
