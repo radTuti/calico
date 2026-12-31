@@ -140,23 +140,26 @@ repeating it costs nothing.
 
 ## What a release records
 
-`metadata.yaml` describes what shipped: source, components, charts and
-downloadable artifacts. It is built from the step records, and falls back to the
-registry for a digest no record holds. A release requires every digest; a
-hashrelease does not.
-
 Everything a release publishes is named by digest, not only by tag. Anything
 that later verifies or signs the release works from those digests, so it covers
 exactly what was pushed.
 
-`metadata.yaml` lists every download with its URL and sha256. A download left
-out of it is not covered by anything that reads the file later. A package
-repository is not a download: its signed index covers its packages.
+`metadata.yaml` records what shipped: source, components and charts by digest,
+and every download with its URL and sha256. It is built from the step records,
+and falls back to the registry for a digest no record holds. A release requires
+every digest; a hashrelease does not. Anything left out of the file is not
+covered by whatever reads it later. A package repository is not a download: its
+signed index covers its packages.
 
-`CalicoManager.uploads` writes `SHA256SUMS`, so a user can check a download with
-`sha256sum -c --ignore-missing SHA256SUMS`. `internal/gpg` signs packages and
-verifies each signature before it returns. A signature that cannot be verified
-fails the sign, not a later check.
+Each step fills only its own section of the file, and `metadata --step` prints
+those sections from the same code, so its output is a literal sub-document of
+the file. A field outside every section must not carry step data, or the two
+would disagree.
+
+`SHA256SUMS` is written after `metadata.yaml` and covers it, so a user can check
+any download with `sha256sum -c --ignore-missing SHA256SUMS`. `internal/gpg`
+signs packages and verifies each signature before it returns. A signature that
+cannot be verified fails the sign, not a later check.
 
 ## Remote changes and `--local`
 

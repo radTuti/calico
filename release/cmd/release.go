@@ -156,57 +156,10 @@ var releaseSubCommands = func(cfg *Config) []*cli.Command {
 			Action: func(_ context.Context, c *cli.Command) error {
 				configureLogging("release-publish.log")
 
-				o, err := releaseOperator(cfg, c)
-				if err != nil {
-					return fmt.Errorf("operator: %w", err)
-				}
-				opts := []calico.Option{
-					calico.WithRepoRoot(cfg.RepoRootDir),
-					calico.WithReleaseBranchPrefix(c.String(releaseBranchPrefixFlag.Name)),
-					calico.WithVersion(o.ProductVersion),
-					calico.WithOperatorImage(operator.Registry(*o), o.Image, o.Version),
-					calico.WithOutputDir(releaseOutputDir(cfg.RepoRootDir, o.ProductVersion)),
-					calico.WithRecordsDir(outputs.RecordsDir(cfg.OutputDir, o.ProductVersion)),
-					calico.WithTmpDir(cfg.TmpDir),
-					calico.WithLogsDir(filepath.Join(cfg.LogsDir, o.ProductVersion)),
-					calico.WithRepo(c.String(orgFlag.Name), c.String(repoFlag.Name), c.String(repoRemoteFlag.Name)),
-					calico.WithImages(c.Bool(imagesFlagName)),
-					calico.WithImageReleaseDirs(c.StringSlice(imageReleaseDirsFlag.Name)),
-					calico.WithHelmCharts(c.Bool(helmChartsFlagName)),
-					calico.WithHelmIndex(c.Bool(helmIndexFlagName)),
-					calico.WithGitRef(c.Bool(gitRefFlag.Name)),
-					calico.WithGithubRelease(c.Bool(githubReleaseFlag.Name)),
-					calico.WithDraftRelease(c.Bool(draftGithubReleaseFlag.Name)),
-					calico.WithValidation(c.Bool(validationFlag.Name)),
-					calico.WithReleaseBranchValidation(c.Bool(branchCheckFlag.Name)),
-					calico.WithOperator(operator.Driver{
-						Do:   operatorPublish(c, *o, operatorVariants(c), false, outputs.RecordsDir(cfg.OutputDir, o.ProductVersion), filepath.Join(cfg.LogsDir, o.ProductVersion)),
-						Done: operatorPublished(c, *o, operatorVariants(c), outputs.RecordsDir(cfg.OutputDir, o.ProductVersion)),
-					}),
-					calico.WithPlanOptions(plan.Options{
-						Preview: c.Bool(planFlag.Name),
-						Local:   c.Bool(localFlag.Name),
-						Skip:    skipSet(c.StringSlice(skipFlagName)),
-					}),
-				}
-				if reg := c.StringSlice(registryFlag.Name); len(reg) > 0 {
-					opts = append(opts, calico.WithImageRegistries(reg))
-				}
-				pin, err := pinForRelease(cfg, c)
+				opts, err := releasePublishOptions(cfg, c)
 				if err != nil {
 					return err
 				}
-				opts = append(opts, calico.WithComponents(pin.Released()), calico.WithReleaseImages(cfg.ReleaseImages))
-				if reg := c.StringSlice(helmRegistryFlag.Name); len(reg) > 0 {
-					opts = append(opts, calico.WithHelmRegistries(reg))
-				}
-				if v := c.String(awsProfileFlag.Name); v != "" {
-					opts = append(opts, calico.WithAWSProfile(v))
-				}
-				if v := c.String(s3BucketFlag.Name); v != "" {
-					opts = append(opts, calico.WithS3Bucket(v))
-				}
-
 				r, err := calico.NewManager(opts...)
 				if err != nil {
 					return fmt.Errorf("calico manager: %w", err)
@@ -215,9 +168,21 @@ var releaseSubCommands = func(cfg *Config) []*cli.Command {
 			},
 		},
 
+		releaseMetadataCommand(cfg),
+
 		// Post-release validation.
 		releaseValidationSubCommand(cfg),
 	}
+}
+
+func releaseMetadataCommand(cfg *Config) *cli.Command {
+	return metadataCommand("Print the metadata of a pre-built release", releasePublishFlags(), func(c *cli.Command, steps calico.Option) (metadataPrinter, error) {
+		opts, err := releasePublishOptions(cfg, c)
+		if err != nil {
+			return nil, err
+		}
+		return calico.NewManager(append(opts, steps)...)
+	})
 }
 
 func releasePrepCommand(cfg *Config) *cli.Command {
@@ -271,6 +236,60 @@ func releasePrepCommand(cfg *Config) *cli.Command {
 			return nil
 		}),
 	}
+}
+
+func releasePublishOptions(cfg *Config, c *cli.Command) ([]calico.Option, error) {
+	o, err := releaseOperator(cfg, c)
+	if err != nil {
+		return nil, fmt.Errorf("operator: %w", err)
+	}
+	opts := []calico.Option{
+		calico.WithRepoRoot(cfg.RepoRootDir),
+		calico.WithReleaseBranchPrefix(c.String(releaseBranchPrefixFlag.Name)),
+		calico.WithVersion(o.ProductVersion),
+		calico.WithOperatorImage(operator.Registry(*o), o.Image, o.Version),
+		calico.WithOutputDir(releaseOutputDir(cfg.RepoRootDir, o.ProductVersion)),
+		calico.WithRecordsDir(outputs.RecordsDir(cfg.OutputDir, o.ProductVersion)),
+		calico.WithTmpDir(cfg.TmpDir),
+		calico.WithLogsDir(filepath.Join(cfg.LogsDir, o.ProductVersion)),
+		calico.WithRepo(c.String(orgFlag.Name), c.String(repoFlag.Name), c.String(repoRemoteFlag.Name)),
+		calico.WithImages(c.Bool(imagesFlagName)),
+		calico.WithImageReleaseDirs(c.StringSlice(imageReleaseDirsFlag.Name)),
+		calico.WithHelmCharts(c.Bool(helmChartsFlagName)),
+		calico.WithHelmIndex(c.Bool(helmIndexFlagName)),
+		calico.WithGitRef(c.Bool(gitRefFlag.Name)),
+		calico.WithGithubRelease(c.Bool(githubReleaseFlag.Name)),
+		calico.WithDraftRelease(c.Bool(draftGithubReleaseFlag.Name)),
+		calico.WithValidation(c.Bool(validationFlag.Name)),
+		calico.WithReleaseBranchValidation(c.Bool(branchCheckFlag.Name)),
+		calico.WithOperator(operator.Driver{
+			Do:   operatorPublish(c, *o, operatorVariants(c), false, outputs.RecordsDir(cfg.OutputDir, o.ProductVersion), filepath.Join(cfg.LogsDir, o.ProductVersion)),
+			Done: operatorPublished(c, *o, operatorVariants(c), outputs.RecordsDir(cfg.OutputDir, o.ProductVersion)),
+		}),
+		calico.WithPlanOptions(plan.Options{
+			Preview: c.Bool(planFlag.Name),
+			Local:   c.Bool(localFlag.Name),
+			Skip:    skipSet(c.StringSlice(skipFlagName)),
+		}),
+	}
+	if reg := c.StringSlice(registryFlag.Name); len(reg) > 0 {
+		opts = append(opts, calico.WithImageRegistries(reg))
+	}
+	pin, err := pinForRelease(cfg, c)
+	if err != nil {
+		return nil, err
+	}
+	opts = append(opts, calico.WithComponents(pin.Released()), calico.WithReleaseImages(cfg.ReleaseImages))
+	if reg := c.StringSlice(helmRegistryFlag.Name); len(reg) > 0 {
+		opts = append(opts, calico.WithHelmRegistries(reg))
+	}
+	if v := c.String(awsProfileFlag.Name); v != "" {
+		opts = append(opts, calico.WithAWSProfile(v))
+	}
+	if v := c.String(s3BucketFlag.Name); v != "" {
+		opts = append(opts, calico.WithS3Bucket(v))
+	}
+	return opts, nil
 }
 
 // releaseBuildFlags returns the flags for release build command.

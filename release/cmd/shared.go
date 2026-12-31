@@ -21,6 +21,7 @@ import (
 	"io/fs"
 	"path"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 
@@ -32,9 +33,11 @@ import (
 	"github.com/projectcalico/calico/release/internal/manifests"
 	"github.com/projectcalico/calico/release/internal/outputs"
 	"github.com/projectcalico/calico/release/internal/pinnedversion"
+	"github.com/projectcalico/calico/release/internal/plan"
 	"github.com/projectcalico/calico/release/internal/registry"
 	"github.com/projectcalico/calico/release/internal/slack"
 	"github.com/projectcalico/calico/release/internal/version"
+	"github.com/projectcalico/calico/release/pkg/manager/calico"
 )
 
 const releaseDirName = "release"
@@ -216,4 +219,27 @@ func recordsDir(cfg *Config, c *cli.Command, pin pinned, version string) (string
 		return "", err
 	}
 	return outputs.RecordsDir(cfg.OutputDir, p.Hash), nil
+}
+
+type metadataPrinter interface {
+	Metadata() error
+}
+
+// metadataCommand takes the publish flags, so it prints what publish writes.
+// Only the manager can check its --skip names.
+func metadataCommand(usage string, publish []cli.Flag, manager func(*cli.Command, calico.Option) (metadataPrinter, error)) *cli.Command {
+	flags := slices.DeleteFunc(publish, func(f cli.Flag) bool { return slices.Contains(f.Names(), skipFlagName) })
+	return &cli.Command{
+		Name:  "metadata",
+		Usage: usage,
+		Flags: append(flags, stepFlag, skipFlag(nil)),
+		Action: withLogging(func(_ context.Context, c *cli.Command) error {
+			steps := calico.WithStepOptions(plan.StepOptions{Steps: c.StringSlice(stepFlag.Name), Skip: c.StringSlice(skipFlagName)})
+			m, err := manager(c, steps)
+			if err != nil {
+				return err
+			}
+			return m.Metadata()
+		}),
+	}
 }

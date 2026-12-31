@@ -30,6 +30,7 @@ import (
 
 	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/fsutil"
+	"github.com/projectcalico/calico/release/internal/metadata"
 )
 
 const testVersion = "v1.2.3"
@@ -457,4 +458,43 @@ func TestBuildWindowsValidates(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMetadata(t *testing.T) {
+	artifactNames := func(t *testing.T, fill func(*metadata.Metadata) error) []string {
+		t.Helper()
+		var m metadata.Metadata
+		if err := fill(&m); err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, a := range m.Artifacts {
+			names = append(names, a.Name)
+		}
+		return names
+	}
+	writeFiles := func(t *testing.T, dir string, names ...string) {
+		t.Helper()
+		for _, n := range names {
+			if err := os.WriteFile(filepath.Join(dir, n), []byte(n), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	a := Archive{Version: "v3.30.0", OutputDir: t.TempDir()}
+	writeFiles(t, a.OutputDir, ArchiveFileName(a), WindowsFileName(a.Version), windowsScript, "ocp.tgz")
+
+	t.Run("adds only the release tarball", func(t *testing.T) {
+		got := artifactNames(t, func(m *metadata.Metadata) error { return Metadata(m, a, "https://example.com") })
+		if want := []string{ArchiveFileName(a)}; !slices.Equal(got, want) {
+			t.Errorf("artifacts = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("adds only the Windows archive and script", func(t *testing.T) {
+		got := artifactNames(t, func(m *metadata.Metadata) error { return WindowsMetadata(m, a, "https://example.com") })
+		if want := []string{WindowsFileName(a.Version), windowsScript}; !slices.Equal(got, want) {
+			t.Errorf("artifacts = %v, want %v", got, want)
+		}
+	})
 }
