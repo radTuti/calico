@@ -27,6 +27,7 @@ import (
 
 	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/distribution"
+	"github.com/projectcalico/calico/release/internal/plan"
 	"github.com/projectcalico/calico/release/internal/version"
 )
 
@@ -127,13 +128,7 @@ func tagMismatch(g command.GitRunner, tagName, remote, lsRemote string) error {
 	if err != nil {
 		return fmt.Errorf("tag mismatch: %w", err)
 	}
-	commits := map[string]string{}
-	for _, line := range strings.Split(strings.TrimSpace(lsRemote), "\n") {
-		if f := strings.Fields(line); len(f) == 2 {
-			commits[f[1]] = f[0]
-		}
-	}
-	got := cmp.Or(commits[ref+"^{}"], commits[ref])
+	got := remoteTagCommit(tagName, lsRemote)
 	if got == "" {
 		return fmt.Errorf("tag mismatch: %s is not on %s", tagName, remote)
 	}
@@ -143,10 +138,54 @@ func tagMismatch(g command.GitRunner, tagName, remote, lsRemote string) error {
 	return nil
 }
 
+// remoteTagCommit returns the commit tagName is at in ls-remote output, or "".
+func remoteTagCommit(tagName, lsRemote string) string {
+	ref := tagRefPrefix + tagName
+	commits := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSpace(lsRemote), "\n") {
+		if f := strings.Fields(line); len(f) == 2 {
+			commits[f[1]] = f[0]
+		}
+	}
+	return cmp.Or(commits[ref+"^{}"], commits[ref])
+}
+
 // TagAtHEAD reports whether tagName is on HEAD. A missing tag reports false;
 // one on another commit is an error.
 func TagAtHEAD(g command.GitRunner, tagName string) (bool, error) {
 	return tagAt(g, tagName, "HEAD")
+}
+
+// RequireTagAtHEAD fails unless tagName is on HEAD.
+func RequireTagAtHEAD(g command.GitRunner, tagName string) error {
+	return requireTagAt(g, tagName, "HEAD")
+}
+
+// CheckTagFree fails when tagName is on another commit than HEAD, here or on
+// remote. An empty remote is not checked.
+func CheckTagFree(g command.GitRunner, tagName, remote string) error {
+	if _, err := TagAtHEAD(g, tagName); err != nil {
+		return err
+	}
+	if remote == "" {
+		return nil
+	}
+	out, err := lsRemoteTag(g, tagName, remote)
+	if err != nil {
+		return err
+	}
+	got := remoteTagCommit(tagName, out)
+	if got == "" {
+		return nil
+	}
+	head, err := g.Resolve("HEAD^{commit}")
+	if err != nil {
+		return err
+	}
+	if got != head {
+		return fmt.Errorf("tag %s is already on %s at %s, but HEAD is %s", tagName, remote, got, head)
+	}
+	return nil
 }
 
 func requireTagAt(g command.GitRunner, tagName, rev string) error {
@@ -241,6 +280,44 @@ func DeleteTag(g command.GitRunner, tagName string) error {
 		return fmt.Errorf("delete tag %s: %w", tagName, err)
 	}
 	return nil
+}
+
+// TagNode returns the step that puts a release's tag on HEAD.
+func TagNode(g command.GitRunner, tagName string, validate bool) plan.Node {
+	created := false
+	return plan.Node{
+		Name: CreateTagStep,
+		Preflight: func() error {
+			if !validate {
+				return nil
+			}
+			// This release's own tag at HEAD is a rerun.
+			if out, err := g.Run("describe", "--exact-match", "--tags", "--match", command.VersionTags, "HEAD"); err == nil && strings.TrimSpace(out) != tagName {
+				return fmt.Errorf("already on a tag (%s), refusing to create release", out)
+			}
+			_, err := TagAtHEAD(g, tagName)
+			return err
+		},
+		Do: func() error {
+			exists, err := TagAtHEAD(g, tagName)
+			if err != nil || exists {
+				return err
+			}
+			if err := CreateTag(g, tagName, TagMessage("Release "+tagName)); err != nil {
+				return err
+			}
+			created = true
+			return nil
+		},
+		Verify: func() error { return RequireTagAtHEAD(g, tagName) },
+		// A tag from an earlier run may already name a build someone has.
+		Rollback: func() error {
+			if !created {
+				return nil
+			}
+			return DeleteTag(g, tagName)
+		},
+	}
 }
 
 type PushTagOptions struct {

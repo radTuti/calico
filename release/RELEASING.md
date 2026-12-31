@@ -127,7 +127,7 @@ You need them for the steps you run yourself.
 
    This lists none you need. For a `vX.Y.0` release, use `--base master`.
 3. **Run (Manual):** confirm CI is green on the target branch.
-4. **Run:** draft the release notes early, so review isn't on the critical path.
+4. **Run:** open the release notes PR early, so review isn't on the critical path.
 
    > [!IMPORTANT]
    > Ensure this is done to avoid last-minute delays.
@@ -135,47 +135,42 @@ You need them for the steps you run yourself.
 
 ### 1. Prepare the release
 
-1. **Run:**
+1. **Run:** check that the branch is ready. The build makes the same checks
+   before it starts, so this only finds problems early.
 
    ```sh
    git checkout release-vX.Y && git pull origin release-vX.Y
-   make release-prep
+   PLAN=true make release
    ```
 
-   This works out the version from git, generates the release notes, and creates
-   `build-vX.Y.Z`. That branch holds one commit: the version bump in charts and
-   manifests, `make generate`, and the notes. It then pushes the branch and
-   opens a PR against `release-vX.Y`.
+   This checks that the charts and manifests all name `vX.Y.Z`, that the commit
+   is pushed and holds its release notes, that `vX.Y.Z` is not a tag on another
+   commit, and that the OpenStack PPA exists. It builds nothing.
 
-   > [!WARNING]
-   > `make release-prep` overwrites the release notes, and a rerun drops any
-   > commits pushed to `build-vX.Y.Z`. Keep your draft outside the repo.
+   **Check:** no step says `Will fail`, except `prep-build` while the commit has
+   no release notes, the PPA is missing or the milestone is still open. Steps 2 to
+   4 fix those.
 
-   **Check:** `gh pr list -R projectcalico/calico --head build-vX.Y.Z` shows the
-   PR.
+   **If it fails:** fix the cause and run it again.
+2. **Run (Manual):** get the [release notes](#release-notes) PR approved. The
+   build stops without the notes. Then pick the branch to release from:
 
-   **If it fails:** fix the cause and run it again. It force-pushes
-   `build-vX.Y.Z`.
-2. **Run (Manual):** put the final release notes on `build-vX.Y.Z` as a new
-   commit. Copy your draft from [Before you start](#before-you-start) over the
-   generated file, or edit the generated file directly.
+   - `build-vX.Y.Z`, the PR's own branch: leave the PR open until the release is
+     published. Commits that land on `release-vX.Y` meanwhile stay out of the
+     release.
+   - `release-vX.Y`: merge the PR now. The release holds everything on the branch
+     up to the commit you pick.
+
+   **Check:** this prints the notes. Use the branch you picked.
 
    ```sh
-   git switch build-vX.Y.Z
-   git add release-notes/vX.Y.Z-release-notes.md
-   git commit -m "Update vX.Y.Z release notes"
-   git push origin build-vX.Y.Z
+   git fetch origin build-vX.Y.Z
+   git show FETCH_HEAD:release-notes/vX.Y.Z-release-notes.md
    ```
 
-   **Check:** the PR shows the new commit and the notes read as intended.
-3. **Run (Manual):** get the PR approved. Do not merge it yet: the release is
-   built from this branch.
-
-   **Check:** `gh pr checks <PR number> -R projectcalico/calico` shows every
-   check passing.
-4. **Run (Manual):** for a `vX.Y.0` release only, create a Calico X.Y.x PPA in
+3. **Run (Manual):** for a `vX.Y.0` release only, create a Calico X.Y.x PPA in
    Launchpad, named `calico-X.Y`. The build stops without it.
-5. **Run (Manual):** close the `Calico vX.Y.Z` milestone. Move anything still
+4. **Run (Manual):** close the `Calico vX.Y.Z` milestone. Move anything still
    open in it to the next milestone first.
 
    **Check:** this prints `Calico vX.Y.Z`.
@@ -187,10 +182,11 @@ You need them for the steps you run yourself.
 
 ### 2. Build and publish
 
-1. **Run (Manual):** in CI, find the head commit of `build-vX.Y.Z`. Confirm its
-   tests passed. Then start the official release job on it ("Publish official
-   release"). The job runs `make release`, `make release-publish`,
-   `make publish-openstack`, then `make postrelease-checks`.
+1. **Run (Manual):** in CI, find the commit to release, on the branch you picked.
+   It must include the release notes. Confirm its tests passed. Then start the official
+   release job on it ("Publish official release"). The job runs `make release`,
+   `make release-publish`, `make publish-openstack`, then
+   `make postrelease-checks`.
 
    **Check:**
    - The job passed.
@@ -203,29 +199,24 @@ You need them for the steps you run yourself.
    **If it fails:** fix the cause and run the job again on the same commit.
    Publish is safe to repeat: it skips what is already published.
 
-### 3. Merge the release PR
+### 3. Merge the release notes PR
 
-1. **Run (Manual):** merge the `build-vX.Y.Z` PR with a merge commit, then
-   delete the branch.
+1. **Run (Manual):** if you released from `build-vX.Y.Z`, merge the release notes
+   PR with a merge commit. Don't squash or rebase it, since the `vX.Y.Z` tag is
+   on its commit.
 
-   > [!WARNING]
-   > Do not use "Squash and merge". The `vX.Y.Z` tag sits on the `build-vX.Y.Z`
-   > commit. A squash leaves that commit, and so the tag, out of `release-vX.Y`.
-
-   **Check:**
+   **Check:** this prints `vX.Y.Z`.
 
    ```sh
-   git fetch origin --tags
-   git merge-base --is-ancestor vX.Y.Z origin/release-vX.Y && echo ok
+   git fetch --tags origin release-vX.Y
+   git tag --merged FETCH_HEAD vX.Y.Z
    ```
-
-   This prints `ok`.
 
 ### After the release
 
 1. **Run (Manual):** if the release job's `post-release-checks` step failed,
-   fix the cause. Then start the post-release job on `release-vX.Y` to check
-   again.
+   fix the cause. Then start the post-release job on the commit tagged `vX.Y.Z`
+   to check again. It fails on any other commit.
 
    **Check:** the post-release checks passed.
 2. **Run (Manual):** start e2e tests against the released version.
@@ -249,14 +240,46 @@ You need them for the steps you run yourself.
 
 ### Release notes
 
-`make release-prep` generates the notes. To draft them earlier, run:
+The release commit must hold its notes, since the GitHub release links to them.
+This writes them and opens a PR that adds them to `release-vX.Y`:
 
 ```sh
-make release-notes
+git checkout release-vX.Y && git pull origin release-vX.Y
+make release-prep
 ```
 
-This needs `GITHUB_TOKEN` set and writes
-`release-notes/<VERSION>-release-notes.md`.
+It needs `GITHUB_TOKEN` set, with write access to `projectcalico/calico`. To see
+the notes without a PR, run `make release-notes`, which only writes the file.
+Move or delete the file before you run `make release-prep`, which writes it again.
+
+Edit the notes as described below, and push the edits to the PR as new commits:
+
+```sh
+git fetch origin && git switch build-vX.Y.Z
+git commit -m "Update vX.Y.Z release notes" \
+  release-notes/vX.Y.Z-release-notes.md
+git push origin build-vX.Y.Z
+```
+
+If more PRs merge into `release-vX.Y`, run `make release-prep` again. It remakes
+the PR with new notes, on top of the newest `release-vX.Y`.
+
+Once the PR has your commits, the command leaves it alone, so your edits are safe.
+Add the new notes by hand instead. Merge `release-vX.Y` first, so that the branch
+has every PR its notes name:
+
+```sh
+git fetch origin && git switch build-vX.Y.Z && git pull origin build-vX.Y.Z
+git merge origin/release-vX.Y
+make release-notes
+git add --patch release-notes/vX.Y.Z-release-notes.md
+git commit -m "Add new vX.Y.Z release notes"
+git restore release-notes/vX.Y.Z-release-notes.md
+git push origin build-vX.Y.Z
+```
+
+The PR needs a person to merge it, since you can release from its branch first.
+See [Prepare the release](#1-prepare-the-release).
 
 A merged PR's note is included only if the PR:
 
@@ -361,6 +384,6 @@ Commands run from `release/`, after `make build`.
 
 ## Dry runs with `--local`
 
-`--local` runs local work as normal and turns every remote change (push, upload,
-tag) into a dry run. Reads still happen. Add it to any `build`, `publish`,
-`prep` or `branch cut` command to check a run before it touches anything remote.
+`--local` runs local work as normal and turns every remote change into a dry run.
+Reads still happen. Add it to any command to check a run before it touches
+anything remote.

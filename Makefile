@@ -656,12 +656,12 @@ e2e-test-gateway-conformance:
 ###############################################################################
 # Release logic below
 ###############################################################################
-.PHONY: release release-publish create-release-branch publish-openstack release-notes
+.PHONY: release-prep release release-publish create-release-branch publish-openstack release-notes
 # Build the release tool.
 release/bin/release: $(shell find ./release -type f -name '*.go') metadata.mk
 	$(MAKE) -C release
 
-# Prepare for a release (update version references, charts, manifests).
+# Prepare for a release (release notes).
 release-prep: release/bin/release
 	@release/bin/release release prep
 

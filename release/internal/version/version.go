@@ -15,27 +15,19 @@
 package version
 
 import (
-	"errors"
 	"fmt"
-	"io/fs"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/Masterminds/semver/v3"
-	"github.com/sirupsen/logrus"
 
-	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/defaults"
-	"github.com/projectcalico/calico/release/internal/yamledit"
 )
 
 var (
 	releasePattern         = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
 	operatorReleasePattern = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
-
-	devTagPatternFormat = `^v\d+\.\d+\.\d+-%s-\d+-g[0-9a-f]{12}(-dirty)?$`
 )
 
 // Version is a parsed semver version. Build one with New; the zero value is
@@ -161,69 +153,7 @@ func (v Version) NextReleaseVersion() (Version, error) {
 	return fromSemver(ver.IncPatch()), nil
 }
 
-// GitVersion returns the current git version of the directory as a Version object.
-func GitVersion(r command.CommandRunner) (Version, error) {
-	previousTag, err := command.Git(r).In(".").Version(true)
-	if err != nil {
-		return Version{}, fmt.Errorf("determine git version: %w", err)
-	}
-	logrus.WithField("out", previousTag).Info("Current git describe")
-	return New(previousTag)
-}
-
-// HasDevTag returns true if the version has the given dev tag suffix.
-// The dev tag suffix is expected to be in one of the following formats:
-//   - vX.Y.Z-<devTagSuffix>-N-gCOMMIT
-//   - vX.Y.Z-<devTagSuffix>-N-gCOMMIT-dirty
-//
-// where vX.Y.Z is the semver version, <devTagSuffix> is the dev tag suffix, N is the number of commits since the tag,
-// and COMMIT is the git commit hash abbreviated to 12 characters (e.g., 1a2b3c4d5e67).
-// The "dirty" suffix indicates that the working directory is dirty.
-func HasDevTag(v Version, devTagSuffix string) (bool, error) {
-	devTagSuffix = strings.TrimPrefix(devTagSuffix, "-")
-	re, err := regexp.Compile(fmt.Sprintf(devTagPatternFormat, regexp.QuoteMeta(devTagSuffix)))
-	if err != nil {
-		return false, fmt.Errorf("failed to compile dev tag regex: %w", err)
-	}
-	return re.MatchString(v.String()), nil
-}
-
 var digitsRe = regexp.MustCompile(`\d+`)
-
-// DetermineVersion returns the versions the branch releases next, as its chart
-// values name them. A calicoDir with no chart is not checked.
-func DetermineVersion(calicoDir, operatorDir string) (product, operator Version, err error) {
-	if product, err = chartVersion(operatorDir, "calicoctl.tag"); err != nil {
-		return Version{}, Version{}, err
-	}
-	if operator, err = chartVersion(operatorDir, "tigeraOperator.version"); err != nil {
-		return Version{}, Version{}, err
-	}
-	calico, err := chartVersion(calicoDir, "version")
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return Version{}, Version{}, err
-	}
-	if err == nil && calico.String() != product.String() {
-		return Version{}, Version{}, fmt.Errorf("the charts name two versions: %s in %s, %s in %s", calico, calicoDir, product, operatorDir)
-	}
-	return product, operator, nil
-}
-
-func chartVersion(dir, key string) (Version, error) {
-	path := filepath.Join(dir, "values.yaml")
-	values, err := yamledit.Read(path, key)
-	if err != nil {
-		return Version{}, fmt.Errorf("%s: %w", key, err)
-	}
-	if len(values) != 1 {
-		return Version{}, fmt.Errorf("%s has %d values for %s, want one", path, len(values), key)
-	}
-	v, err := New(values[0])
-	if err != nil {
-		return Version{}, fmt.Errorf("%s in %s: %w", key, path, err)
-	}
-	return v, nil
-}
 
 // DevTagVersion returns the version a dev tag stands for. The suffix's own
 // numbers are not compared, since a cut may have to move past a used one.
@@ -238,40 +168,4 @@ func DevTagVersion(tag, devTagSuffix string) (Version, error) {
 		return Version{}, fmt.Errorf("%s is not a %s dev tag", tag, devTagSuffix)
 	}
 	return New(m[1])
-}
-
-// DetermineReleaseVersion uses historical clues to figure out the next semver
-// release number to use for this release based on the current git revision.
-//   - If the current git revision is a "vX.Y.Z-<devTagSuffix>-N-gCOMMIT" tag, then the next release version is simply vX.Y.Z.
-//   - If the current git revision is a patch release with no dev tag (e.g., vX.Y.Z-N-gCOMMIT), then the next release version is vX.Y.Z+1.
-//   - If the current git revision is a patch release with a dev tag (e.g., vX.Y.Z-<devTagSuffix>-N-gCOMMIT), then the next release version is vX.Y.Z.
-func DetermineReleaseVersion(v Version, devTagSuffix string) (Version, error) {
-	gitVersion := v.String()
-
-	// There are two types of tag that this might be - either it was a previous patch release,
-	// or it was a "vX.Y.Z-<devTagSuffix>" tag produced when cutting the release branch.
-	if has, err := HasDevTag(v, devTagSuffix); err != nil {
-		return Version{}, fmt.Errorf("failed to check dev tag: %w", err)
-	} else if has {
-		// This is the first release from this branch - we can simply extract the version from
-		// the dev tag.
-		if !strings.HasPrefix(devTagSuffix, "-") {
-			// The dev tag marker should start with a hyphen.
-			// For example in "v3.15.0-0.dev-1-g1a2b3c4d5e67" with devTagSuffix "0.dev",
-			// we want to split on the "-0.dev" part and return "v3.15.0".
-			devTagSuffix = "-" + devTagSuffix
-		}
-		return New(strings.Split(gitVersion, devTagSuffix)[0])
-	} else {
-		// This is a patch release - we need to parse the previous, and
-		// bump the patch version.
-		previousVersion := strings.Split(gitVersion, "-")[0]
-		logrus.WithField("previousVersion", previousVersion).Info("Previous version")
-		v, err := semver.NewVersion(strings.TrimPrefix(previousVersion, "v"))
-		if err != nil {
-			logrus.WithField("previousVersion", previousVersion).WithError(err).Error("Failed to parse git version as semver")
-			return Version{}, fmt.Errorf("failed to parse git version as semver: %w", err)
-		}
-		return fromSemver(v.IncPatch()), nil
-	}
 }

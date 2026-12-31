@@ -62,7 +62,6 @@ var (
 		repoFlag,
 		repoRemoteFlag,
 		releaseBranchPrefixFlag,
-		devTagSuffixFlag,
 	}
 
 	// Git flags for interacting with the git repository
@@ -545,7 +544,7 @@ var (
 			windowsArchiveFlag(envBuildWindowsArchive, envReleaseWindowsArchive),
 		}
 		if hashrelease {
-			f = append(f, releaseNotesFlag, e2eBinariesFlag)
+			return append(f, releaseNotesFlag, e2eBinariesFlag)
 		}
 		return f
 	}
@@ -643,8 +642,9 @@ var (
 		Sources:  cli.EnvVars(envBuildE2EBinaries, envReleaseE2EBinaries),
 		Value:    true,
 	}
-	releaseNotesFlag = &cli.BoolWithInverseFlag{
-		Name:     "release-notes",
+	releaseNotesFlagName = "release-notes"
+	releaseNotesFlag     = &cli.BoolWithInverseFlag{
+		Name:     releaseNotesFlagName,
 		Category: stepControlCategory,
 		Usage:    "Generate release notes",
 		Sources:  cli.EnvVars(envBuildReleaseNotes, envReleaseNotes),

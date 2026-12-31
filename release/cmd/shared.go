@@ -15,7 +15,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -25,7 +24,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/sirupsen/logrus"
 	"github.com/snowzach/rotatefilehook"
@@ -36,9 +34,11 @@ import (
 	"github.com/projectcalico/calico/release/internal/operator"
 	"github.com/projectcalico/calico/release/internal/outputs"
 	"github.com/projectcalico/calico/release/internal/pinnedversion"
+	"github.com/projectcalico/calico/release/internal/plan"
 	"github.com/projectcalico/calico/release/internal/registry"
 	"github.com/projectcalico/calico/release/internal/slack"
 	"github.com/projectcalico/calico/release/internal/version"
+	"github.com/projectcalico/calico/release/pkg/manager/calico"
 )
 
 const releaseDirName = "release"
@@ -89,51 +89,6 @@ func configureLogging(filename string) {
 	}
 
 	logrus.AddHook(rotateFileHook)
-}
-
-// withLogging wraps a cli.ActionFunc with automatic log file configuration
-// derived from the command's full name (e.g. "release prep" -> "release-prep.log").
-func withLogging(action cli.ActionFunc) cli.ActionFunc {
-	return func(ctx context.Context, c *cli.Command) error {
-		cmdName := strings.TrimSpace(strings.TrimPrefix(c.FullName(), c.Root().Name))
-		logFileName := strings.ReplaceAll(cmdName, " ", "-") + ".log"
-		configureLogging(logFileName)
-		return action(ctx, c)
-	}
-}
-
-// SummaryAction is a command action that returns a version string,
-// structured outputs, and an error. The version identifies the summary
-// file path. Outputs are included in the summary YAML.
-type SummaryAction func(context.Context, *cli.Command) (string, map[string]any, error)
-
-// withSummary wraps a SummaryAction with timing, status, and summary file
-// emission. The step name identifies the summary file (e.g. "release-prep").
-// Summary write failures are logged but never mask the action error.
-func withSummary(cfg *Config, step string, action SummaryAction) cli.ActionFunc {
-	return func(ctx context.Context, c *cli.Command) error {
-		started := time.Now()
-		ver, outputsMap, actionErr := action(ctx, c)
-
-		status := "success"
-		if actionErr != nil {
-			status = "failure"
-		}
-		if ver == "" {
-			ver = "unknown"
-		}
-		summary := outputs.StepSummary{
-			Status:    status,
-			Started:   started,
-			Completed: time.Now(),
-			Outputs:   outputsMap,
-		}
-		outputDir := outputs.SummaryOutputDir(cfg.RepoRootDir)
-		if err := outputs.WriteSummary(outputDir, ver, step, summary); err != nil {
-			logrus.WithError(err).Warn("Failed to write summary file")
-		}
-		return actionErr
-	}
 }
 
 // slackConfig returns a config for slack based on the CLI context.
@@ -198,7 +153,7 @@ func pinForRelease(cfg *Config, c *cli.Command) (*pinnedversion.Pin, error) {
 	if err != nil {
 		return nil, err
 	}
-	_, operatorVer, err := version.DetermineVersion(charts.VersionSourceDirs(cfg.RepoRootDir))
+	_, operatorVer, err := charts.Versions(cfg.RepoRootDir)
 	if err != nil {
 		return nil, fmt.Errorf("operator version: %w", err)
 	}
@@ -219,7 +174,7 @@ var releaseVersion = func(cfg *Config, c *cli.Command) (*version.Version, error)
 		}
 		return &ver, nil
 	}
-	ver, _, err := version.DetermineVersion(charts.VersionSourceDirs(cfg.RepoRootDir))
+	ver, _, err := charts.Versions(cfg.RepoRootDir)
 	if err != nil {
 		return nil, fmt.Errorf("release version: %w", err)
 	}
@@ -254,6 +209,125 @@ func recordsDir(cfg *Config, c *cli.Command, pin pinned, version string) (string
 		return "", err
 	}
 	return outputs.RecordsDir(cfg.OutputDir, p.Hash), nil
+}
+
+// stepOptions are the on/off flags that set a manager option. A command without
+// the flag keeps the manager's default.
+var stepOptions = []struct {
+	flag string
+	with func(bool) calico.Option
+}{
+	{imagesFlagName, calico.WithImages},
+	{archiveImagesFlagName, calico.WithArchiveImages},
+	{helmChartsFlagName, calico.WithHelmCharts},
+	{helmIndexFlagName, calico.WithHelmIndex},
+	{manifestsFlag.Name, calico.WithManifests},
+	{ocpBundleFlag.Name, calico.WithOCPBundle},
+	{binariesFlag.Name, calico.WithBinaries},
+	{e2eBinariesFlag.Name, calico.WithE2EBinaries},
+	{tarballFlag.Name, calico.WithTarball},
+	{windowsArchiveFlagName, calico.WithWindowsArchive},
+	{releaseNotesFlagName, calico.WithReleaseNotes},
+	{gitRefFlag.Name, calico.WithGitRef},
+	{githubReleaseFlag.Name, calico.WithGithubRelease},
+	{publishGithubReleaseFlag.Name, func(publish bool) calico.Option { return calico.WithDraftRelease(!publish) }},
+}
+
+// managerOptions are the options every command that runs the manager sets, as
+// its flags say.
+func managerOptions(cfg *Config, c *cli.Command) []calico.Option {
+	opts := []calico.Option{
+		calico.WithRepoRoot(cfg.RepoRootDir),
+		calico.WithTmpDir(cfg.TmpDir),
+		calico.WithRepo(c.String(orgFlag.Name), c.String(repoFlag.Name), c.String(repoRemoteFlag.Name)),
+		calico.WithReleaseBranchPrefix(c.String(releaseBranchPrefixFlag.Name)),
+		calico.WithValidation(c.Bool(validationFlag.Name)),
+		calico.WithReleaseBranchValidation(c.Bool(branchCheckFlag.Name)),
+		calico.WithPlanOptions(plan.Options{
+			Preview: c.Bool(planFlag.Name),
+			Local:   c.Bool(localFlag.Name),
+			Skip:    skipSet(c.StringSlice(skipFlagName)),
+		}),
+		calico.WithImageReleaseDirs(c.StringSlice(imageReleaseDirsFlag.Name)),
+	}
+	for _, o := range stepOptions {
+		if hasFlag(c, o.flag) {
+			opts = append(opts, o.with(c.Bool(o.flag)))
+		}
+	}
+	if reg := c.StringSlice(registryFlag.Name); len(reg) > 0 {
+		opts = append(opts, calico.WithImageRegistries(reg))
+	}
+	if reg := c.StringSlice(helmRegistryFlag.Name); len(reg) > 0 {
+		opts = append(opts, calico.WithHelmRegistries(reg))
+	}
+	if v := c.String(awsProfileFlag.Name); v != "" {
+		opts = append(opts, calico.WithAWSProfile(v))
+	}
+	if v := c.String(s3BucketFlag.Name); v != "" {
+		opts = append(opts, calico.WithS3Bucket(v))
+	}
+	return opts
+}
+
+// actionRun is what one build or publish works on.
+type actionRun struct {
+	Version  string
+	Operator operator.Operator
+
+	OutputDir string
+
+	// RecordsID names the run's records. It must not change between reruns.
+	RecordsID string
+
+	Hashrelease bool
+}
+
+func (r actionRun) recordsDir(cfg *Config) string {
+	return outputs.RecordsDir(cfg.OutputDir, r.RecordsID)
+}
+
+func (r actionRun) logsDir(cfg *Config) string {
+	return filepath.Join(cfg.LogsDir, r.Version)
+}
+
+func (r actionRun) options(cfg *Config) []calico.Option {
+	return []calico.Option{
+		calico.WithVersion(r.Version),
+		calico.WithOperatorImage(operator.Registry(r.Operator), r.Operator.Image, r.Operator.Version),
+		calico.WithOutputDir(r.OutputDir),
+		calico.WithRecordsDir(r.recordsDir(cfg)),
+		calico.WithLogsDir(r.logsDir(cfg)),
+	}
+}
+
+// buildOptions are the options a release build and a hashrelease build share.
+func buildOptions(cfg *Config, c *cli.Command, r actionRun) []calico.Option {
+	opts := append(managerOptions(cfg, c), r.options(cfg)...)
+	return append(
+		opts,
+		calico.WithArchitectures(c.StringSlice(archFlag.Name)),
+		calico.WithCI(c.Bool(ciFlag.Name)),
+		calico.WithOperator(operator.Driver{
+			Do:     operatorBuild(c, r.Operator, operatorVariants(c), r.Hashrelease, r.logsDir(cfg)),
+			Verify: operatorVerifyBuild(c, r.Operator, operatorVariants(c), r.logsDir(cfg)),
+		}),
+	)
+}
+
+// publishOptions are the options a release publish and a hashrelease publish
+// share.
+func publishOptions(cfg *Config, c *cli.Command, r actionRun) []calico.Option {
+	opts := append(managerOptions(cfg, c), r.options(cfg)...)
+	return append(
+		opts,
+		calico.WithReleaseImages(cfg.ReleaseImages),
+		calico.WithOperator(operator.Driver{
+			Preflight: operatorCanPublish(c, r.Operator),
+			Do:        operatorPublish(c, r.Operator, operatorVariants(c), r.Hashrelease, r.recordsDir(cfg), r.logsDir(cfg)),
+			Verify:    operatorVerifyPublish(c, r.Operator, operatorVariants(c), r.recordsDir(cfg)),
+		}),
+	)
 }
 
 // imagesToCheck skips components with their own registry, like flannel: each

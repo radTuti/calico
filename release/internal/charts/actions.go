@@ -18,10 +18,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -34,6 +36,7 @@ import (
 	"github.com/projectcalico/calico/release/internal/outputs"
 	"github.com/projectcalico/calico/release/internal/registry"
 	"github.com/projectcalico/calico/release/internal/steps"
+	"github.com/projectcalico/calico/release/internal/version"
 	"github.com/projectcalico/calico/release/internal/yamledit"
 )
 
@@ -520,6 +523,93 @@ func ModifyValues(v Values, opts ...Option) error {
 		}
 	}
 	return nil
+}
+
+// SetVersion makes ver the version the charts release next. An operator
+// versioned apart from the product keeps its own version.
+func SetVersion(repoRoot, ver string, opts ...Option) error {
+	product, op, err := Versions(repoRoot)
+	if err != nil {
+		return err
+	}
+	operatorVer := ver
+	if op.String() != product.String() {
+		operatorVer = op.String()
+	}
+	return ModifyValues(Values{
+		RepoRoot: repoRoot,
+		Edits:    ValueEditsFor(ver, registry.DefaultProductRegistry, registry.OperatorImage, operatorVer, registry.DefaultOperatorRegistry),
+	}, opts...)
+}
+
+const productKey = "calicoctl.tag"
+
+// Versions returns the versions the tree releases next, as the chart values
+// name them.
+func Versions(repoRoot string) (product, operator version.Version, err error) {
+	return readVersions(func(path string) ([]byte, error) { return os.ReadFile(filepath.Join(repoRoot, path)) })
+}
+
+// VersionsAt is Versions for the tree at ref.
+func VersionsAt(g command.GitRunner, ref string) (product, operator version.Version, err error) {
+	product, operator, err = readVersions(func(path string) ([]byte, error) {
+		// git show fails the same way for a missing file and a missing ref.
+		found, err := g.Run("ls-tree", "--name-only", ref, "--", path)
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(found) == "" {
+			return nil, fmt.Errorf("%s: %w", path, fs.ErrNotExist)
+		}
+		out, err := g.Run("show", ref+":"+path)
+		return []byte(out), err
+	})
+	if err != nil {
+		return product, operator, fmt.Errorf("versions at %s: %w", ref, err)
+	}
+	return product, operator, nil
+}
+
+// readVersions does not check a product chart that is not there.
+func readVersions(read func(path string) ([]byte, error)) (product, operator version.Version, err error) {
+	none := version.Version{}
+	if product, err = versionIn(read, TigeraOperatorChart, productKey); err != nil {
+		return none, none, err
+	}
+	if operator, err = versionIn(read, TigeraOperatorChart, "tigeraOperator.version"); err != nil {
+		return none, none, err
+	}
+	calico, err := versionIn(read, CalicoChart, "version")
+	if errors.Is(err, fs.ErrNotExist) {
+		return product, operator, nil
+	}
+	if err != nil {
+		return none, none, err
+	}
+	if calico.String() != product.String() {
+		return none, none, fmt.Errorf("the charts name two versions: %s in %s, %s in %s", calico, CalicoChart, product, TigeraOperatorChart)
+	}
+	return product, operator, nil
+}
+
+func versionIn(read func(path string) ([]byte, error), chart, key string) (version.Version, error) {
+	path := path.Join(DirName, chart, valuesFileName)
+	b, err := read(path)
+	if err != nil {
+		return version.Version{}, fmt.Errorf("reading %s: %w", key, err)
+	}
+	values, err := yamledit.ReadBytes(b, key)
+	if err != nil {
+		return version.Version{}, fmt.Errorf("%s in %s: %w", key, path, err)
+	}
+	if len(values) != 1 {
+		return version.Version{}, fmt.Errorf("%s has %d values for %s, want one", path, len(values), key)
+	}
+	v, err := version.New(values[0])
+	if err != nil {
+		return version.Version{}, fmt.Errorf("%s in %s: %w", key, path, err)
+	}
+	return v, nil
 }
 
 // Takes no chart set: rewriting the values predates packaging them.

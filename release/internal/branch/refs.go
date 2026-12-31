@@ -27,29 +27,16 @@ import (
 	"github.com/projectcalico/calico/release/internal/version"
 )
 
-// ReleaseBranchTrailer is the commit trailer that names the release branch a
-// prep branch was cut from.
-const ReleaseBranchTrailer = "Release-branch"
-
-// RecordedReleaseBranch returns "" when no commit in HEAD's history has the
-// trailer.
-func RecordedReleaseBranch(g command.GitRunner) (string, error) {
-	out, err := g.Run("log", "-1", "-i", "--grep=^"+ReleaseBranchTrailer+": ",
-		"--format=%(trailers:key="+ReleaseBranchTrailer+",valueonly)")
-	if err != nil {
-		return "", fmt.Errorf("read %s trailer: %w", ReleaseBranchTrailer, err)
-	}
-	branch, _, _ := strings.Cut(strings.TrimSpace(out), "\n")
-	return branch, nil
-}
-
-var (
-	streamRe      = regexp.MustCompile(`^v\d+\.\d+([.-].*)?$`)
-	buildBranchRe = regexp.MustCompile(`^build-v\d+\.\d+\.\d+$`)
-)
+var streamRe = regexp.MustCompile(`^v\d+\.\d+([.-].*)?$`)
 
 func ReleaseBranch(prefix string, v version.Version) string {
 	return prefix + "-" + v.Stream()
+}
+
+// BuildBranch names the branch that holds ver's release notes. ver can be
+// released from it, so nothing else merged meanwhile gets into the release.
+func BuildBranch(ver version.Version) string {
+	return "build-" + ver.String()
 }
 
 // ParseReleaseBranch returns the stream of a "<prefix>-vX.Y..." branch, and
@@ -62,10 +49,54 @@ func ParseReleaseBranch(prefix, branch string) (string, bool) {
 	return stream, true
 }
 
-// IsBuildBranch reports whether branch is a "build-vX.Y.Z" branch, which a
-// release may be cut from.
-func IsBuildBranch(branch string) bool {
-	return buildBranchRe.MatchString(branch)
+type CheckoutKind int
+
+const (
+	OnOther CheckoutKind = iota
+	OnMain
+	OnRelease
+	// OnBuild is the build branch of the version asked about, and no other.
+	OnBuild
+	// OnOwnStream is a branch that publishes to a stream of its own.
+	OnOwnStream
+)
+
+// Checkout is what the checked-out branch means to a release. Whether a command
+// may run from it is the command's rule.
+type Checkout struct {
+	Name string
+	Kind CheckoutKind
+
+	// ReleaseBranch is the release branch this one is or merges into, if any.
+	ReleaseBranch string
+}
+
+// ReadCheckout classifies the current branch for a release of ver. A detached
+// HEAD is an error.
+func ReadCheckout(g command.GitRunner, prefix string, ver version.Version) (Checkout, error) {
+	if prefix == "" {
+		return Checkout{}, fmt.Errorf("release branch prefix is not set")
+	}
+	name, err := g.Branch()
+	if err != nil {
+		return Checkout{}, fmt.Errorf("determine branch: %w", err)
+	}
+	c := Checkout{Name: strings.TrimSpace(name)}
+	if c.Name == "HEAD" {
+		return Checkout{}, fmt.Errorf("this is a detached HEAD; check out a branch instead")
+	}
+	_, onRelease := ParseReleaseBranch(prefix, c.Name)
+	switch {
+	case c.Name == defaults.Branch:
+		c.Kind = OnMain
+	case onRelease:
+		c.Kind, c.ReleaseBranch = OnRelease, c.Name
+	case c.Name == BuildBranch(ver):
+		c.Kind, c.ReleaseBranch = OnBuild, ReleaseBranch(prefix, ver)
+	case HasOwnStream(c.Name):
+		c.Kind = OnOwnStream
+	}
+	return c, nil
 }
 
 // branchStream returns the stream a branch publishes to when the branch, not
@@ -156,6 +187,49 @@ func requireRemoteBranch(g command.GitRunner, remote, name string) error {
 	return err
 }
 
+// fetchBranch returns the commit remote's branch name is at. A tracking ref can
+// be stale, or belong to another remote.
+func fetchBranch(g command.GitRunner, remote, name string) (string, error) {
+	if remote == "" {
+		return "", fmt.Errorf("no git remote to check %s against", name)
+	}
+	if _, err := g.Run("fetch", remote, "refs/heads/"+name); err != nil {
+		return "", fmt.Errorf("fetching %s from %s: %w", name, remote, err)
+	}
+	return g.Resolve("FETCH_HEAD")
+}
+
+// CheckHEADOnRemote fails unless remote's branch name has HEAD, so nothing is
+// released that only exists in this clone.
+func CheckHEADOnRemote(g command.GitRunner, remote, name string) error {
+	tip, err := fetchBranch(g, remote, name)
+	if err != nil {
+		return err
+	}
+	on, err := g.IsAncestor("HEAD", tip)
+	if err == nil && !on {
+		err = fmt.Errorf("HEAD is not on %s's %s, so push it first", remote, name)
+	}
+	return err
+}
+
+// CheckCurrent fails unless the local branch name is at remote's commit, and
+// never moves it. recovery is the fix the error suggests.
+func CheckCurrent(g command.GitRunner, name, remote, recovery string) error {
+	tip, err := fetchBranch(g, remote, name)
+	if err != nil {
+		return err
+	}
+	local, err := g.Resolve("refs/heads/" + name)
+	if err := ignoreMissingRef(err); err != nil {
+		return err
+	}
+	if local != tip {
+		return fmt.Errorf("%s is not in sync with %s/%s; %s", name, remote, name, recovery)
+	}
+	return nil
+}
+
 // resetBranch checks out name at base's head, creating it if absent.
 func resetBranch(g command.GitRunner, name, base string) error {
 	old, err := g.Resolve("refs/heads/" + name)
@@ -163,7 +237,7 @@ func resetBranch(g command.GitRunner, name, base string) error {
 		return err
 	}
 	if old != "" {
-		logrus.WithFields(logrus.Fields{"branch": name, "was": old, "base": base}).Warn("Replacing the local branch, which was never pushed")
+		logrus.WithFields(logrus.Fields{"branch": name, "was": old, "base": base}).Warn("Replacing the local branch")
 	}
 	if _, err := g.Run("checkout", "--no-track", "-B", name, base); err != nil {
 		return fmt.Errorf("reset branch %s to %s: %w", name, base, err)
@@ -223,45 +297,20 @@ func ignoreMissingRef(err error) error {
 
 // pushRefs pushes every ref or none, so a branch never lands without its tag.
 func pushRefs(g command.GitRunner, remote string, dryRun bool, refs ...string) error {
+	return pushOver(g, remote, dryRun, "", "", refs...)
+}
+
+// pushOver is pushRefs that also replaces remote's branch name, if it is still
+// at old. An empty old replaces nothing.
+func pushOver(g command.GitRunner, remote string, dryRun bool, name, old string, refs ...string) error {
 	args := []string{"push", "--atomic", remote}
 	if dryRun {
 		args = append(args, "--dry-run")
 	}
+	if old != "" {
+		args = append(args, "--force-with-lease=refs/heads/"+name+":"+old)
+	}
 	args = append(args, refs...)
 	_, err := g.Run(args...)
 	return err
-}
-
-// checkBranchCurrent verifies branch's local tip equals its remote counterpart,
-// never moving it. recovery is the fix hint shown when it is not current.
-func checkBranchCurrent(g command.GitRunner, branch, remote, recovery string) error {
-	// An empty remote reads the branch's upstream from .git/config. A missing or
-	// broken upstream is an error: without it the cut cannot verify the branch is
-	// current, so the operator must set a valid tracking branch first.
-	upstream := remote + "/" + branch
-	if remote == "" {
-		out, err := g.Run("rev-parse", "--abbrev-ref", "--symbolic-full-name", branch+"@{upstream}")
-		if err != nil {
-			return fmt.Errorf("%s has no valid upstream; set one with `git branch --set-upstream-to=<remote>/%s %s`", branch, branch, branch)
-		}
-		upstream = strings.TrimSpace(out)
-		remote, _, _ = strings.Cut(upstream, "/")
-	}
-
-	if _, err := g.Run("fetch", remote); err != nil {
-		return fmt.Errorf("fetching %s to check %s is current: %w", remote, branch, err)
-	}
-	local, err := g.Resolve(branch)
-	if err := ignoreMissingRef(err); err != nil {
-		return err
-	}
-	up, err := g.Resolve(upstream)
-	if err := ignoreMissingRef(err); err != nil {
-		return err
-	}
-	if up != "" && local == up {
-		return nil // current
-	}
-
-	return fmt.Errorf("%s is not in sync with %s; %s", branch, upstream, recovery)
 }

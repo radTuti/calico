@@ -17,6 +17,8 @@ package branch
 import (
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/sirupsen/logrus"
 
@@ -31,11 +33,163 @@ const (
 	openBumpPRStep  = "open-bump-pr"
 )
 
+var bumpSteps = changeSteps{bumpVersionStep, pushBumpStep, openBumpPRStep}
+
 type PullRequest interface {
 	// Open succeeds when the PR is already open.
 	Open() error
 	// Opened fails unless the PR is open.
 	Opened() error
+}
+
+// Change is one commit put to a branch through a PR.
+type Change struct {
+	Base string
+
+	// Head is the PR's branch.
+	Head string
+
+	Message string
+
+	// Edit changes the tree, returning the paths to commit.
+	Edit func() ([]string, error)
+
+	// remake replaces a Head on the remote that only has this change.
+	remake bool
+}
+
+func (c Change) validate(d *Driver) error {
+	var errs []error
+	if c.Base == "" || c.Head == "" {
+		errs = append(errs, fmt.Errorf("no branches to propose a change between"))
+	}
+	if c.Message == "" {
+		errs = append(errs, fmt.Errorf("no message for the change to %s", c.Base))
+	}
+	if c.Edit == nil {
+		errs = append(errs, fmt.Errorf("no edit for %s", c.Base))
+	}
+	if d.PR == nil {
+		errs = append(errs, fmt.Errorf("no way to open a PR for %s", c.Base))
+	}
+	return errors.Join(errs...)
+}
+
+// ChangeNodes returns the steps left to do for c, named step, push-step and
+// open-step-pr. Running them again remakes the change on the newest Base, until
+// Head has a commit from someone else.
+func (d *Driver) ChangeNodes(c Change, step string) ([]plan.Node, error) {
+	if err := errors.Join(d.validate(), c.validate(d)); err != nil {
+		return nil, err
+	}
+	c.remake = true
+	return d.changeNodes(c, changeStepsOf(step), nil)
+}
+
+// ChangeSteps returns the names ChangeNodes gives its steps.
+func ChangeSteps(step string) []string {
+	return changeStepsOf(step).names()
+}
+
+type changeSteps struct{ commit, push, open string }
+
+func changeStepsOf(step string) changeSteps {
+	return changeSteps{commit: step, push: "push-" + step, open: "open-" + step + "-pr"}
+}
+
+func (s changeSteps) names() []string { return []string{s.commit, s.push, s.open} }
+
+// changeNodes commits, pushes and opens the PR. refs are pushed with the
+// branch, once pushNeeds are done.
+func (d *Driver) changeNodes(c Change, steps changeSteps, pushNeeds []string, refs ...string) ([]plan.Node, error) {
+	g := command.Git(command.Runner(d.Runner)).In(d.RepoRoot)
+	pushed, err := remoteBranchExists(g, d.Remote, c.Head)
+	if err != nil {
+		return nil, err
+	}
+	var old string
+	if pushed && c.remake {
+		if old, err = d.replaceable(g, c); err != nil {
+			return nil, err
+		}
+	}
+	write := !pushed || old != ""
+	if !write {
+		// What a push waits for would make one already done look out of date.
+		pushNeeds = nil
+	}
+	refs = append([]string{"refs/heads/" + c.Head}, refs...)
+	return []plan.Node{
+		{
+			Name: steps.commit,
+			When: when(write),
+			Do: func() error {
+				if err := resetBranch(g, c.Head, c.Base); err != nil {
+					return err
+				}
+				return commitEdits(g, c.Head, c.Message, c.Edit)
+			},
+			Verify: func() error { return requireAhead(g, c.Head, c.Base) },
+		},
+		{
+			Name:     steps.push,
+			When:     when(write && d.Publish),
+			Requires: append([]string{steps.commit}, pushNeeds...),
+			Do:       func() error { return pushOver(g, d.Remote, d.Plan.Local, c.Head, old, refs...) },
+			Verify:   func() error { return requireRemoteBranch(g, d.Remote, c.Head) },
+		},
+		{
+			Name:     steps.open,
+			When:     when(d.Publish),
+			Requires: []string{steps.push},
+			Do: func() error {
+				if d.Plan.Local {
+					logrus.WithFields(logrus.Fields{"base": c.Base, "head": c.Head}).Info("Dry run, not opening the PR")
+					return nil
+				}
+				return d.PR(c.Base, c.Head).Open()
+			},
+			Verify: func() error { return d.PR(c.Base, c.Head).Opened() },
+		},
+	}, nil
+}
+
+// replaceable returns the commit remote's Head is at when remaking it loses no
+// one's work, or "" when it would.
+func (d *Driver) replaceable(g command.GitRunner, c Change) (string, error) {
+	base, err := fetchBranch(g, d.Remote, c.Base)
+	if err != nil {
+		return "", err
+	}
+	tip, err := fetchBranch(g, d.Remote, c.Head)
+	if err != nil {
+		return "", err
+	}
+	local, err := g.Resolve("refs/heads/" + c.Head)
+	if err := ignoreMissingRef(err); err != nil {
+		return "", err
+	}
+	for _, rev := range []string{tip, local} {
+		if rev == "" {
+			continue
+		}
+		subjects, err := g.Run("log", "--format=%s", base+".."+rev)
+		if err != nil {
+			return "", fmt.Errorf("commits on %s: %w", c.Head, err)
+		}
+		if strings.TrimSpace(subjects) != c.Message {
+			return "", nil
+		}
+	}
+	// A tagged commit may already be released.
+	tags, err := g.Run("ls-remote", "--tags", d.Remote)
+	if err != nil {
+		return "", fmt.Errorf("tags on %s: %w", d.Remote, err)
+	}
+	if strings.Contains(tags, tip) {
+		return "", nil
+	}
+	return tip, nil
 }
 
 // Bump moves a branch to its next version through a PR.
@@ -79,67 +233,31 @@ func (d *Driver) BumpNodes(b Bump, requires ...string) ([]plan.Node, error) {
 		return nil, err
 	}
 	g := command.Git(command.Runner(d.Runner)).In(d.RepoRoot)
-	head := b.head()
-	pushed, err := remoteBranchExists(g, d.Remote, head)
+	c := Change{
+		Base: b.Base, Head: b.head(), Message: "Begin development for " + b.Version,
+		Edit: func() ([]string, error) { return b.SetVersion(b.Version) },
+	}
+	if b.DevTag == "" {
+		return d.changeNodes(c, bumpSteps, requires)
+	}
+	c.Message += fmt.Sprintf(`
+
+Merge this with a merge commit, which brings the tag %[1]s to %[2]s.
+
+If it was merged any other way, check out and pull %[2]s, then run the branch cut again to tag it.`, b.DevTag, b.Base)
+	// The tag travels with the PR branch, so an open PR always has its tag.
+	nodes, err := d.changeNodes(c, bumpSteps, append(slices.Clone(requires), tagBumpStep), tagRefPrefix+b.DevTag)
 	if err != nil {
 		return nil, err
 	}
-
-	refs, pushNeeds := []string{"refs/heads/" + head}, append([]string{bumpVersionStep}, requires...)
-	if b.DevTag != "" {
-		// The tag travels with the PR branch, so an open PR always has its tag.
-		refs = append(refs, tagRefPrefix+b.DevTag)
-		pushNeeds = append(pushNeeds, tagBumpStep)
-	}
-	return []plan.Node{
-		{
-			Name: bumpVersionStep,
-			When: when(!pushed),
-			Do: func() error {
-				if err := resetBranch(g, head, b.Base); err != nil {
-					return err
-				}
-				return commitEdits(g, head, "Begin development for "+b.Version, func() ([]string, error) {
-					return b.SetVersion(b.Version)
-				})
-			},
-			Verify: func() error { return requireAhead(g, head, b.Base) },
-		},
-		{
-			Name:     tagBumpStep,
-			When:     when(!pushed && b.DevTag != ""),
-			Requires: []string{bumpVersionStep},
-			// The remote does not have this tag, so one met here never left this clone.
-			Do:     func() error { return CreateTag(g, b.DevTag, TagCommit(head), moveTag()) },
-			Verify: func() error { return requireTagAt(g, b.DevTag, head) },
-		},
-		{
-			Name:     pushBumpStep,
-			When:     when(!pushed && d.Publish),
-			Requires: pushNeeds,
-			Do:       func() error { return pushRefs(g, d.Remote, d.Plan.Local, refs...) },
-			Verify:   func() error { return requireRemoteBranch(g, d.Remote, head) },
-		},
-		{
-			Name:     openBumpPRStep,
-			When:     when(d.Publish),
-			Requires: []string{pushBumpStep},
-			Do: func() error {
-				if d.Plan.Local {
-					logrus.WithFields(logrus.Fields{"base": b.Base, "head": head}).Info("Dry run, not opening the PR")
-					return nil
-				}
-				if err := d.PR(b.Base, head).Open(); err != nil {
-					return err
-				}
-				if b.DevTag != "" {
-					logrus.Infof("Merge the PR for %s with a merge commit. If it is merged any other way, run `git checkout %s && git pull`, then cut again to tag %s", b.Version, b.Base, b.Base)
-				}
-				return nil
-			},
-			Verify: func() error { return d.PR(b.Base, head).Opened() },
-		},
-	}, nil
+	return slices.Insert(nodes, 1, plan.Node{
+		Name:     tagBumpStep,
+		When:     nodes[0].When,
+		Requires: []string{bumpVersionStep},
+		// The remote does not have this tag, so one met here never left this clone.
+		Do:     func() error { return CreateTag(g, b.DevTag, TagCommit(c.Head), moveTag()) },
+		Verify: func() error { return requireTagAt(g, b.DevTag, c.Head) },
+	}), nil
 }
 
 // tagNodes returns the steps that tag base when its version arrived without the

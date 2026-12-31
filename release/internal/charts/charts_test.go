@@ -37,6 +37,7 @@ import (
 	"github.com/projectcalico/calico/release/internal/images"
 	"github.com/projectcalico/calico/release/internal/outputs"
 	"github.com/projectcalico/calico/release/internal/registry"
+	"github.com/projectcalico/calico/release/internal/version"
 	"github.com/projectcalico/calico/release/internal/yamledit"
 )
 
@@ -1282,6 +1283,85 @@ func TestIndexUpload(t *testing.T) {
 	t.Run("skips when asked", func(t *testing.T) {
 		if !IndexUpload(IndexOptions{Skip: true}).Skip {
 			t.Error("Skip = false, want true")
+		}
+	})
+}
+
+func TestVersions(t *testing.T) {
+	operatorValues := func(product string) string {
+		return "tigeraOperator:\n  version: v1.38.2\ncalicoctl:\n  tag: " + product + "\n"
+	}
+	for _, tc := range []struct {
+		name             string
+		calico, operator string
+		wantErr          string
+	}{
+		{name: "both charts", calico: "version: v3.30.1\n", operator: operatorValues("v3.30.1")},
+		{name: "no calico chart", operator: operatorValues("v3.30.1")},
+		{name: "no operator chart", calico: "version: v3.30.1\n", wantErr: "reading"},
+		{name: "charts that disagree", calico: "version: v3.30.2\n", operator: operatorValues("v3.30.1"), wantErr: "the charts name two versions"},
+		{name: "a branch name", operator: operatorValues("release-v3.30"), wantErr: "calicoctl.tag"},
+		{name: "a missing key", operator: "calicoctl:\n  tag: v3.30.1\n", wantErr: "tigeraOperator.version"},
+	} {
+		files := map[string]string{}
+		for chart, values := range map[string]string{CalicoChart: tc.calico, TigeraOperatorChart: tc.operator} {
+			if values != "" {
+				files[DirName+"/"+chart+"/values.yaml"] = values
+			}
+		}
+		check := func(t *testing.T, product, operator version.Version, err error) {
+			t.Helper()
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Errorf("error = %v, want one containing %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if product.String() != "v3.30.1" || operator.String() != "v1.38.2" {
+				t.Errorf("got %s, %s, want v3.30.1, v1.38.2", product, operator)
+			}
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			for path, values := range files {
+				path = filepath.Join(root, path)
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(values), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			product, operator, err := Versions(root)
+			check(t, product, operator, err)
+		})
+		t.Run(tc.name+" at a commit", func(t *testing.T) {
+			r := &command.Recorder{Reply: func(c command.Call) (string, error) {
+				last := c.Args[len(c.Args)-1]
+				if c.Args[0] == "ls-tree" {
+					if _, ok := files[last]; ok {
+						return last, nil
+					}
+					return "", nil
+				}
+				values, ok := files[strings.TrimPrefix(last, "main:")]
+				if !ok {
+					return "", fmt.Errorf("no %s", last)
+				}
+				return values, nil
+			}}
+			product, operator, err := VersionsAt(command.Git(r), "main")
+			check(t, product, operator, err)
+		})
+	}
+
+	t.Run("a commit git cannot read", func(t *testing.T) {
+		r := &command.Recorder{Reply: func(command.Call) (string, error) { return "", errors.New("not a tree object") }}
+		if _, _, err := VersionsAt(command.Git(r), "main"); err == nil || !strings.Contains(err.Error(), "versions at main") {
+			t.Errorf("VersionsAt() = %v, want an error naming the ref", err)
 		}
 	})
 }

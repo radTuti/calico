@@ -76,10 +76,10 @@ lacks its effect, and each one checks its own result.
 Every run starts by checking for uncommitted changes, and that master is current
 with its remote. The check never moves a branch. Any difference (behind, ahead, a
 real divergence, or no branch on the remote) counts as not current. Master is
-checked against its configured upstream (`.git/config`).
+checked against the remote the cut pushes to, whatever it tracks.
 
-When master is not current the cut stops. Sync it, then re-run:
-`git checkout master && git pull`.
+When master is not current the cut stops. Sync it with the command it prints,
+then re-run.
 
 ## The edits
 

@@ -15,6 +15,7 @@
 package calico
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -27,6 +28,7 @@ import (
 	"strings"
 	"time"
 
+	gogithub "github.com/google/go-github/v53/github"
 	"github.com/sirupsen/logrus"
 
 	"github.com/projectcalico/calico/release/internal/archives"
@@ -70,6 +72,8 @@ var (
 	releasePublishSteps     = []string{branch.PushTagStep, github.ReleaseStep, charts.IndexStep}
 	hashreleasePublishSteps = []string{hashreleaseserver.PublishStep}
 
+	PrepSteps = func() []string { return branch.ChangeSteps(outputs.ReleaseNotesStep) }
+
 	// BuildSteps are the steps a release build can skip, in the order they run.
 	BuildSteps = func() []string { return slices.Concat(releaseBuildSteps, sharedBuildSteps) }
 
@@ -112,8 +116,8 @@ func NewManager(opts ...Option) (*CalicoManager, error) {
 	// Configure defaults here.
 	b := &CalicoManager{
 		runner:           command.RealRunner,
-		ppasURL:          defaultPPAsURL,
 		productCode:      defaults.ProductCode,
+		ppasURL:          defaultPPAsURL,
 		validate:         true,
 		validateBranch:   true,
 		manifests:        true,
@@ -247,9 +251,6 @@ type CalicoManager struct {
 	// releaseBranchPrefix is the prefix for the release branch.
 	releaseBranchPrefix string
 
-	// beforePrep runs on the base branch, after the prep checks pass.
-	beforePrep func() error
-
 	// architectures is the list of architectures for which we should build images.
 	// If empty, we build for all.
 	architectures []string
@@ -353,33 +354,6 @@ func (r *CalicoManager) mustBuildValidation() error {
 			errs = append(errs, err)
 		}
 	}
-	if r.isHashRelease {
-		return errors.Join(errs...)
-	}
-
-	out, err := command.Git(r.runner).In(r.repoRoot).Version(true)
-	if err != nil {
-		errs = append(errs, fmt.Errorf("determine git version: %w", err))
-		return errors.Join(errs...)
-	}
-	// A re-run after the tag step finds this release's own tag at HEAD.
-	if strings.TrimSpace(out) == r.calicoVersion.String() {
-		return errors.Join(errs...)
-	}
-	gitVer, err := version.New(strings.TrimSpace(out))
-	if err != nil {
-		errs = append(errs, fmt.Errorf("determine git version: %w", err))
-		return errors.Join(errs...)
-	}
-	ver, err := version.DetermineReleaseVersion(gitVer, r.devTagIdentifier)
-	if err != nil {
-		errs = append(errs, fmt.Errorf("release version: %w", err))
-		return errors.Join(errs...)
-	}
-	if ver.String() != r.calicoVersion.String() {
-		errs = append(errs, fmt.Errorf("manifests are at %s but git says this release is %s: run release prep first", r.calicoVersion, ver))
-	}
-
 	return errors.Join(errs...)
 }
 
@@ -414,23 +388,9 @@ func (r *CalicoManager) buildPlan() []plan.Node {
 		},
 	}
 	if r.isHashRelease {
-		nodes = append(nodes, plan.Node{
-			Name: outputs.ReleaseNotesStep,
-			// Notes come from the Calico repos' milestones, so no other repo has any.
-			When: func() bool {
-				return r.releaseNotes && r.repo.Is(calicoRepo)
-			},
-			Do: r.buildReleaseNotes,
-			Verify: func() error {
-				ver, err := version.DetermineReleaseVersion(r.calicoVersion, r.devTagIdentifier)
-				if err != nil {
-					return fmt.Errorf("determine release version: %w", err)
-				}
-				return fsutil.FilePresent(outputs.ReleaseNoteFilePath(r.outputDir, ver.String()))
-			},
-		})
+		nodes = append(nodes, r.notes(r.treeVersion).BuildNode(r.outputDir, r.releaseNotes && r.hasReleaseNotes()))
 	} else {
-		nodes = append(nodes, r.createTagNode())
+		nodes = append(nodes, branch.TagNode(command.Git(r.runner).In(r.repoRoot), r.calicoVersion.String(), r.validate))
 	}
 	nodes = append(
 		nodes,
@@ -503,35 +463,15 @@ func (r *CalicoManager) buildPlan() []plan.Node {
 	return nodes
 }
 
-func (r *CalicoManager) createTagNode() plan.Node {
-	return plan.Node{
-		Name: branch.CreateTagStep,
-		Preflight: func() error {
-			if !r.validate {
-				return nil
-			}
-			// This release's own tag at HEAD is a re-run, which CreateTag skips.
-			if out, err := r.git("describe", "--exact-match", "--tags", "--match", command.VersionTags, "HEAD"); err == nil && strings.TrimSpace(out) != r.calicoVersion.String() {
-				return fmt.Errorf("already on a tag (%s), refusing to create release", out)
-			}
-			return r.checkTagAtHEAD()
-		},
-		Do: func() error {
-			ver := r.calicoVersion.String()
-			return branch.CreateTag(command.Git(r.runner).In(r.repoRoot), ver, branch.TagMessage("Release "+ver))
-		},
-		Verify: func() error {
-			ver := r.calicoVersion.String()
-			ok, err := branch.TagAtHEAD(command.Git(r.runner).In(r.repoRoot), ver)
-			if err == nil && !ok {
-				err = fmt.Errorf("tag %s is not at HEAD", ver)
-			}
-			return err
-		},
-		Rollback: func() error {
-			return branch.DeleteTag(command.Git(r.runner).In(r.repoRoot), r.calicoVersion.String())
-		},
+func (r *CalicoManager) hasReleaseNotes() bool {
+	return r.repo.Is(calicoRepo)
+}
+
+func (r *CalicoManager) checkReleaseNotes() error {
+	if !r.hasReleaseNotes() {
+		return nil
 	}
+	return outputs.CheckCommittedNotes(command.Git(r.runner).In(r.repoRoot), r.calicoVersion)
 }
 
 func (r *CalicoManager) operatorNode() plan.Node {
@@ -692,27 +632,21 @@ func (r *CalicoManager) getRegistryFromManifests() (string, error) {
 func (r *CalicoManager) PreHashreleaseValidate() error {
 	var errStack error
 	if err := r.checkBranch(func() error {
-		name, err := command.Git(r.runner).In(r.repoRoot).Branch()
+		at, err := r.checkout()
 		if err != nil {
-			return fmt.Errorf("failed to determine branch: %w", err)
+			return err
 		}
-		if name == "HEAD" {
-			return fmt.Errorf("this is a detached HEAD; check out a branch instead")
-		}
-		if branch.HasOwnStream(name) {
+		switch at.Kind {
+		case branch.OnRelease, branch.OnOwnStream:
 			return nil
-		}
-		if _, ok := branch.ParseReleaseBranch(r.releaseBranchPrefix, name); !ok && name != defaults.Branch {
-			return fmt.Errorf("calico checkout is not on a release branch")
-		}
-		if name == defaults.Branch {
+		case branch.OnMain:
 			ver, err := r.treeVersion()
 			if err != nil {
 				return err
 			}
-			return branch.RequireDevTag(command.Git(r.runner).In(r.repoRoot), name, ver, r.devTagIdentifier)
+			return branch.RequireDevTag(command.Git(r.runner).In(r.repoRoot), at.Name, ver, r.devTagIdentifier)
 		}
-		return nil
+		return fmt.Errorf("checkout is not on a release branch")
 	}); err != nil {
 		errStack = errors.Join(errStack, err)
 	}
@@ -728,7 +662,7 @@ func (r *CalicoManager) PreHashreleaseValidate() error {
 
 // treeVersion returns the product version the chart values name.
 func (r *CalicoManager) treeVersion() (version.Version, error) {
-	ver, _, err := version.DetermineVersion(charts.VersionSourceDirs(r.repoRoot))
+	ver, _, err := charts.Versions(r.repoRoot)
 	return ver, err
 }
 
@@ -742,33 +676,14 @@ func (r *CalicoManager) checkBranch(check func() error) error {
 }
 
 func (r *CalicoManager) PreReleaseValidate() error {
-	// Check that we are on a release branch
-	if err := r.checkBranch(func() error {
-		name, err := command.Git(r.runner).In(r.repoRoot).Branch()
-		if err != nil {
-			return fmt.Errorf("failed to determine branch: %s", err)
-		}
-		if _, ok := branch.ParseReleaseBranch(r.releaseBranchPrefix, name); !ok && !branch.IsBuildBranch(name) {
-			return fmt.Errorf("current branch (%s) is not a release branch", name)
-		}
-		return nil
-	}); err != nil {
-		return err
-	}
+	errs := []error{r.prepPrereqs()}
 	// Check that the repository is not a shallow clone. We need correct history.
-	out, err := r.git("rev-parse", "--is-shallow-repository")
-	if err != nil {
-		return fmt.Errorf("rev-parse failed: %s", err)
+	if out, err := r.git("rev-parse", "--is-shallow-repository"); err != nil {
+		errs = append(errs, fmt.Errorf("rev-parse failed: %w", err))
+	} else if strings.TrimSpace(out) == "true" {
+		errs = append(errs, fmt.Errorf("attempt to release from a shallow clone is not possible"))
 	}
-	if strings.TrimSpace(out) == "true" {
-		return fmt.Errorf("attempt to release from a shallow clone is not possible")
-	}
-
-	return errors.Join(
-		manifests.AssertVersions(r.manifestValues(), manifests.WithRunner(r.runner)),
-		r.checkPPA(),
-		r.releasePrereqs(),
-	)
+	return errors.Join(append(errs, r.checkReleaseNotes(), r.checkPPA(), r.releasePrereqs())...)
 }
 
 // checkPPA fails when the release stream has no PPA, which only a person can
@@ -791,6 +706,62 @@ func (r *CalicoManager) checkPPA() error {
 		return fmt.Errorf("no %s PPA in Launchpad for the OpenStack packages; create it first", name)
 	default:
 		logrus.WithField("status", resp.Status).Warnf("Could not check for the %s PPA", name)
+	}
+	return nil
+}
+
+// prepPrereqs checks that the checkout is ready to release.
+func (r *CalicoManager) prepPrereqs() error {
+	var errs []error
+	if dirty, err := command.Git(r.runner).In(r.repoRoot).Dirty(); err != nil {
+		errs = append(errs, fmt.Errorf("failed to check if git repo is clean: %w", err))
+	} else if dirty {
+		errs = append(errs, fmt.Errorf("there are uncommitted changes in the repository, please commit or stash them before building the release"))
+	}
+	errs = append(errs, r.checkBranch(r.onReleaseBranch))
+	if !version.IsOperatorRelease(r.operatorVersion) {
+		errs = append(errs, fmt.Errorf("operator version (%s) is not a release version", r.operatorVersion))
+	}
+	if !r.calicoVersion.IsRelease() {
+		errs = append(errs, fmt.Errorf("version (%s) is not a release version", r.calicoVersion.String()))
+	}
+	errs = append(
+		errs,
+		branch.CheckTagFree(command.Git(r.runner).In(r.repoRoot), r.calicoVersion.String(), r.repo.Remote),
+		manifests.AssertVersions(r.manifestValues(), manifests.WithRunner(r.runner)),
+	)
+	return errors.Join(errs...)
+}
+
+// onReleaseBranch fails unless HEAD is on a release branch of the main repo, or
+// on this version's build branch.
+// Releases are always cut from there, never from a fork.
+func (r *CalicoManager) onReleaseBranch() error {
+	at, err := r.checkout()
+	if err != nil {
+		return err
+	}
+	if at.ReleaseBranch == "" {
+		return fmt.Errorf("current branch is %s, expected to be a release branch with prefix %s, or %s. Please switch to the appropriate branch to cut the release", at.Name, r.releaseBranchPrefix, branch.BuildBranch(r.calicoVersion))
+	}
+	if r.repo.Remote == "" {
+		return fmt.Errorf("no git remote to check %s against", at.Name)
+	}
+	owner, err := r.remoteOwner()
+	if err != nil {
+		return err
+	}
+	if owner != r.repo.Owner {
+		return fmt.Errorf("current git remote is %s, expected to be from %s. Please switch to a branch from the main repo to cut the release", owner, r.repo.Owner)
+	}
+	g := command.Git(r.runner).In(r.repoRoot)
+	err = branch.CheckHEADOnRemote(g, r.repo.Remote, at.Name)
+	if err == nil || at.Kind != branch.OnBuild {
+		return err
+	}
+	// A rerun can come after the build branch was merged and deleted.
+	if baseErr := branch.CheckHEADOnRemote(g, r.repo.Remote, at.ReleaseBranch); baseErr != nil {
+		return errors.Join(err, baseErr)
 	}
 	return nil
 }
@@ -830,14 +801,6 @@ func (r *CalicoManager) chart() charts.Chart {
 	}
 }
 
-// modifyHelmChartsValues rewrites the chart values in the tree.
-func (r *CalicoManager) modifyHelmChartsValues(calicoVersion, operatorVersion string) error {
-	return charts.ModifyValues(charts.Values{
-		RepoRoot: r.repoRoot,
-		Edits:    charts.ValueEditsFor(calicoVersion, r.imageRegistries[0], r.operatorImage, operatorVersion, r.operatorRegistry),
-	}, charts.WithRunner(r.runner))
-}
-
 func (r *CalicoManager) hashreleaseUpload(requires ...string) distribution.Upload {
 	return hashreleaseserver.Upload(hashreleaseserver.UploadOptions{
 		Source:      r.uploadDir(),
@@ -864,6 +827,10 @@ func (r *CalicoManager) releaseUploads() []distribution.Upload {
 		}
 		notes = append(notes, "All Helm charts are also in an OCI registry: "+strings.Join(refs, ", ")+".")
 	}
+	var notesFile string
+	if r.hasReleaseNotes() {
+		notesFile = outputs.ReleaseNoteFilePath(r.repoRoot, ver)
+	}
 	return []distribution.Upload{
 		branch.TagUpload(branch.PushTagOptions{
 			Tag:      ver,
@@ -880,9 +847,9 @@ func (r *CalicoManager) releaseUploads() []distribution.Upload {
 			Notes: github.ReleaseNotes{
 				Link: github.Link{
 					Text: "on GitHub",
-					URL:  r.repo.BlobURL(branch.ReleaseBranch(r.releaseBranchPrefix, r.calicoVersion), outputs.ReleaseNoteFilePath("", ver)),
+					URL:  r.repo.BlobURL(ver, outputs.ReleaseNoteFilePath("", ver)),
 				},
-				File: outputs.ReleaseNoteFilePath(r.repoRoot, ver),
+				File: notesFile,
 				Artifacts: []github.ReleaseArtifact{
 					{Name: archives.ArchiveFileName(r.archive()), Description: "container images, binaries, and kubernetes manifests."},
 					{Name: archives.WindowsFileName(ver), Description: "Calico for Windows."},
@@ -1016,11 +983,11 @@ func (r *CalicoManager) buildMetadata() error {
 
 // Check general prerequisites for cutting and publishing a release.
 func (r *CalicoManager) releasePrereqs() error {
-	// Check that we're not on the master branch. We never cut releases from master.
-	if branch, err := r.determineBranch(); err != nil {
-		return fmt.Errorf("failed to determine branch: %s", err)
-	} else if branch == defaultBranch {
-		return fmt.Errorf("cannot cut release from branch: %s", branch)
+	// A release never runs from main, even with branch validation off.
+	if at, err := r.checkout(); err != nil {
+		return err
+	} else if at.Kind == branch.OnMain {
+		return fmt.Errorf("cannot cut release from branch: %s", at.Name)
 	}
 	if r.planOptions.Local {
 		logrus.Info("Skipping the milestone check for a local release")
@@ -1067,7 +1034,6 @@ func (r *CalicoManager) releasedComponents() map[string]registry.Component {
 	return released
 }
 
-// Check that the images exists with the correct version.
 func (r *CalicoManager) checkImageVersions() error {
 	list := r.releaseImages
 	if list == nil {
@@ -1116,7 +1082,7 @@ func (r *CalicoManager) mustPublishValidation() error {
 	if r.recordsDir == "" {
 		errs = errors.Join(errs, fmt.Errorf("no records directory specified"))
 	}
-	if err := r.validateGitHub(); err != nil {
+	if err := r.repo.Validate(); err != nil {
 		errs = errors.Join(errs, err)
 	}
 	return errs
@@ -1413,11 +1379,16 @@ func (r *CalicoManager) scanRequest() *images.ScanRequest {
 // official releases.
 func (r *CalicoManager) publishBranchTag() error {
 	reg := r.imageRegistries[0]
-	branch, err := r.releaseBranch()
+	at, err := r.checkout()
 	if err != nil {
 		return fmt.Errorf("release branch: %w", err)
 	}
+	branch := at.ReleaseBranch
+	if at.Name == defaultBranch {
+		branch = at.Name
+	}
 	if branch == "" {
+		logrus.WithField("branch", at.Name).Info("Not on a release branch")
 		return nil
 	}
 	if registry.DefaultProductRegistry != reg {
@@ -1459,34 +1430,6 @@ func (r *CalicoManager) publishBranchTag() error {
 		return fmt.Errorf("publish branch %s tag images: %w", branch, err)
 	}
 	return r.publishOperatorBranchTag(branch)
-}
-
-// releaseBranch returns "" for a branch with no branch tag. An official release
-// runs on its prep branch, so it takes the release branch prep recorded.
-func (r *CalicoManager) releaseBranch() (string, error) {
-	if r.releaseBranchPrefix == "" {
-		return "", fmt.Errorf("release branch prefix is not set")
-	}
-	name, err := r.determineBranch()
-	if err != nil {
-		return "", err
-	}
-	if name == defaultBranch {
-		return name, nil
-	}
-	if name == r.prepBranchName() {
-		if name, err = branch.RecordedReleaseBranch(command.Git(r.runner).In(r.repoRoot)); err != nil {
-			return "", err
-		}
-		if name == "" {
-			return "", fmt.Errorf("no %s trailer on %s", branch.ReleaseBranchTrailer, r.prepBranchName())
-		}
-	}
-	if _, ok := branch.ParseReleaseBranch(r.releaseBranchPrefix, name); !ok {
-		logrus.WithField("branch", name).Info("Skipping tag publish, not on a release branch")
-		return "", nil
-	}
-	return name, nil
 }
 
 func (r *CalicoManager) publishOperatorBranchTag(branch string) error {
@@ -1534,27 +1477,58 @@ func (r *CalicoManager) publishHelmCharts() error {
 	)
 }
 
-func (r *CalicoManager) buildReleaseNotes() error {
-	// A hashrelease previews the next release, so its notes are for that version.
-	ver, err := version.DetermineReleaseVersion(r.calicoVersion, r.devTagIdentifier)
-	if err != nil {
-		return fmt.Errorf("determine release version: %w", err)
+func (r *CalicoManager) notes(ver func() (version.Version, error)) outputs.Notes {
+	return outputs.Notes{
+		RepoRoot: r.repoRoot,
+		Owner:    r.repo.Owner,
+		Client:   func() *gogithub.Client { return github.Client(r.runner) },
+		Version:  ver,
 	}
-	_, err = outputs.ReleaseNotes(github.Client(r.runner), r.repo.Owner, r.repoRoot, filepath.Join(r.outputDir, outputs.ReleaseNotesDir), ver)
-	return err
 }
 
-// determineBranch returns the current checked out branch.
-func (r *CalicoManager) determineBranch() (string, error) {
-	out, err := r.git("rev-parse", "--abbrev-ref", "HEAD")
-	if err != nil {
-		logrus.WithError(err).Error("Error determining branch")
-		return "", fmt.Errorf("error determining branch: %w", err)
-	} else if strings.TrimSpace(out) == "HEAD" {
-		logrus.Error("Not on a branch, refusing to cut release")
-		return "", fmt.Errorf("not on a branch")
+// PrepareRelease writes the notes for the version the release branch releases
+// next, and opens the PR that adds them to it.
+func (r *CalicoManager) PrepareRelease() error {
+	if err := r.validateGitHub(); err != nil {
+		return err
 	}
-	return strings.TrimSpace(out), nil
+	at, err := r.checkout()
+	if err != nil {
+		return err
+	}
+	// With branch validation off, the checkout may belong to no release branch.
+	base := cmp.Or(at.ReleaseBranch, branch.ReleaseBranch(r.releaseBranchPrefix, r.calicoVersion))
+	d := r.branchDriver(notesPRLabels)
+	ver := func() (version.Version, error) { return r.calicoVersion, nil }
+	nodes, err := r.notes(ver).PrepNodes(d, outputs.NotesPR{
+		Base:  base,
+		Ready: func() error { return errors.Join(r.checkBranch(r.onReleaseBranch), r.releasesNext(base)) },
+	})
+	if err != nil {
+		return err
+	}
+	return d.Run(nodes...)
+}
+
+// releasesNext fails unless name's files name the version being released.
+func (r *CalicoManager) releasesNext(name string) error {
+	at, err := versionAt(command.Git(r.runner).In(r.repoRoot), name)
+	if err != nil {
+		return err
+	}
+	if at.String() != r.calicoVersion.String() {
+		return fmt.Errorf("%s releases %s next, not %s", name, at, r.calicoVersion)
+	}
+	return nil
+}
+
+func versionAt(g command.GitRunner, ref string) (version.Version, error) {
+	ver, _, err := charts.VersionsAt(g, ref)
+	return ver, err
+}
+
+func (r *CalicoManager) checkout() (branch.Checkout, error) {
+	return branch.ReadCheckout(command.Git(r.runner).In(r.repoRoot), r.releaseBranchPrefix, r.calicoVersion)
 }
 
 func (r *CalicoManager) git(args ...string) (string, error) {
@@ -1584,17 +1558,7 @@ func (r *CalicoManager) CutBranch() error {
 	if err := r.validateGitHub(); err != nil {
 		return err
 	}
-	d := &branch.Driver{
-		RepoRoot:       r.repoRoot,
-		Runner:         r.runner,
-		Remote:         r.repo.Remote,
-		MainBranch:     r.mainBranch,
-		Validate:       r.validate,
-		ValidateBranch: r.validateBranch,
-		Publish:        r.gitRef,
-		PR:             func(base, head string) branch.PullRequest { return r.bumpPR(base, head) },
-		Plan:           r.planOptions,
-	}
+	d := r.branchDriver(bumpPRLabels)
 	nodes, err := d.MainNodes(branch.MainOptions{
 		BranchPrefix: r.releaseBranchPrefix,
 		DevTagSuffix: r.devTagIdentifier,
@@ -1604,216 +1568,44 @@ func (r *CalicoManager) CutBranch() error {
 	if err != nil {
 		return err
 	}
-	return d.RunCut(nodes...)
+	return d.Run(nodes...)
 }
 
-func (r *CalicoManager) bumpPR(base, head string) github.PullRequest {
-	return github.PullRequest{
-		Repo: r.repo, Base: base, Head: head,
-		Labels:   slices.Concat(github.InternalPRLabels, github.MergePRLabels, []string{github.SkipMergeBotLabel}),
-		RepoRoot: r.repoRoot, Runner: r.runner,
+var (
+	bumpPRLabels = slices.Concat(github.InternalPRLabels, github.MergePRLabels, []string{github.SkipMergeBotLabel})
+
+	// Merging the notes PR on approval would delete the branch before it is
+	// released from.
+	notesPRLabels = slices.Concat(github.InternalPRLabels, []string{github.SkipMergeBotLabel})
+)
+
+// branchDriver runs steps whose PRs get labels.
+func (r *CalicoManager) branchDriver(labels []string) *branch.Driver {
+	return &branch.Driver{
+		RepoRoot:       r.repoRoot,
+		Runner:         r.runner,
+		Remote:         r.repo.Remote,
+		MainBranch:     cmp.Or(r.mainBranch, defaultBranch),
+		Validate:       r.validate,
+		ValidateBranch: r.validateBranch,
+		Publish:        r.gitRef,
+		PR: func(base, head string) branch.PullRequest {
+			return github.PullRequest{Repo: r.repo, Base: base, Head: head, Labels: labels, RepoRoot: r.repoRoot, Runner: r.runner}
+		},
+		Plan: r.planOptions,
 	}
 }
 
-// setVersion sets the version in the chart values, returning the paths it changes.
+// setVersion sets the version the tree releases next, returning the paths it
+// changes.
 func (r *CalicoManager) setVersion(ver string) ([]string, error) {
-	if err := charts.ModifyValues(charts.Values{
-		RepoRoot: r.repoRoot,
-		Edits:    charts.ValueEditsFor(ver, registry.DefaultProductRegistry, registry.OperatorImage, ver, registry.DefaultOperatorRegistry),
-	}, charts.WithRunner(r.runner)); err != nil {
+	if err := charts.SetVersion(r.repoRoot, ver, charts.WithRunner(r.runner)); err != nil {
 		return nil, err
 	}
 	if err := manifests.Generate(r.repoRoot, manifests.WithRunner(r.runner)); err != nil {
 		return nil, err
 	}
 	return []string{charts.DirName, manifests.DirName}, nil
-}
-
-func (r *CalicoManager) prepareReleaseCleanup(baseBranch, prepBranch string) {
-	curr, err := r.determineBranch()
-	if err != nil {
-		logrus.WithError(err).Error("Failed to determine current branch during cleanup")
-		return
-	}
-	if curr == baseBranch {
-		return
-	}
-	if curr == prepBranch {
-		logrus.Warnf("An error occurred while preparing the %s release, investigate the issue and fix if necessary.\nTo re-run the release preparation, use the following command:\n\n\tgit switch -f %s", prepBranch, baseBranch)
-		return
-	}
-	logrus.WithField("branch", curr).Warn("Unexpected branch during release preparation cleanup, expected to be on base or prep branch")
-}
-
-// PrepareRelease performs release preparation for Calico.
-// It validates the repo state, creates a build branch, updates version references
-// in charts and manifests, and commits the changes.
-// If publishTag is true, the branch is pushed to the remote.
-func (r *CalicoManager) PrepareRelease() (string, error) {
-	if err := r.prepPrereqs(); err != nil {
-		return "", err
-	}
-
-	ver := r.calicoVersion
-	baseBranch, err := r.determineBranch()
-	if err != nil {
-		logrus.WithError(err).Error("Failed to determine current branch, will use default branch for release preparation")
-		baseBranch = branch.ReleaseBranch(r.releaseBranchPrefix, ver)
-		logrus.WithField("baseBranch", baseBranch).Info("Using default branch for release preparation")
-	}
-	prepBranch := r.prepBranchName()
-
-	defer r.prepareReleaseCleanup(baseBranch, prepBranch)
-
-	if r.beforePrep != nil {
-		if err := r.beforePrep(); err != nil {
-			return "", err
-		}
-	}
-
-	if err := r.switchToPrepBranch(prepBranch); err != nil {
-		return "", err
-	}
-
-	if err := r.updateAndCommitPrep(baseBranch); err != nil {
-		return "", err
-	}
-
-	return prepBranch, r.pushPrepBranch(baseBranch, prepBranch)
-}
-
-func (r *CalicoManager) prepBranchName() string {
-	return "build-" + r.calicoVersion.String()
-}
-
-// switchToPrepBranch records the current branch for cleanup, then creates
-// and switches to the prep branch. Safe to re-run (force-creates).
-func (r *CalicoManager) switchToPrepBranch(prepBranch string) error {
-	if _, err := r.git("switch", "-C", prepBranch); err != nil {
-		return fmt.Errorf("create branch %s: %w", prepBranch, err)
-	}
-	return nil
-}
-
-var prepStagedPaths = func(repoRoot string) []string {
-	return []string{
-		filepath.Join(repoRoot, charts.DirName),
-		manifests.Dir(repoRoot),
-		filepath.Join(repoRoot, outputs.ReleaseNotesDir),
-	}
-}
-
-// updateAndCommitPrep updates charts and manifests, then stages and commits.
-func (r *CalicoManager) updateAndCommitPrep(baseBranch string) error {
-	if err := r.modifyHelmChartsValues(r.calicoVersion.String(), r.operatorVersion); err != nil {
-		return fmt.Errorf("failed to update chart versions: %w", err)
-	}
-	if _, err := command.Make(r.runner, r.repoRoot).Run([]string{"generate"}); err != nil {
-		return fmt.Errorf("failed to run make generate: %w", err)
-	}
-
-	if _, err := r.git(append([]string{"add"}, prepStagedPaths(r.repoRoot)...)...); err != nil {
-		return fmt.Errorf("failed to stage files: %w", err)
-	}
-	if _, err := r.git("commit", "-m", fmt.Sprintf("build: %s release", r.calicoVersion.String()),
-		"--trailer", branch.ReleaseBranchTrailer+": "+baseBranch); err != nil {
-		return fmt.Errorf("failed to commit changes: %w", err)
-	}
-	return nil
-}
-
-// pushPrepBranch pushes the prep branch to remote and creates a PR if not in local mode.
-func (r *CalicoManager) pushPrepBranch(baseBranch, prepBranch string) error {
-	if !r.gitRef {
-		logrus.WithField("branch", prepBranch).Warn("Local mode: skipping branch push and PR creation")
-		return r.switchToBaseBranch(baseBranch)
-	}
-
-	args := []string{"push", "--force-with-lease", r.repo.Remote, prepBranch}
-	if r.planOptions.Local {
-		args = append(args, "--dry-run")
-	}
-	if _, err := r.git(args...); err != nil {
-		return fmt.Errorf("failed to push %q branch: %w", prepBranch, err)
-	}
-	if r.planOptions.Local {
-		logrus.WithField("branch", prepBranch).Warn("Dry run, not creating PR")
-		return r.switchToBaseBranch(baseBranch)
-	}
-	logrus.WithField("branch", prepBranch).Info("Pushed preparation branch to remote")
-
-	return r.createPrepPR(baseBranch, prepBranch)
-}
-
-// createPrepPR creates a pull request for the prep branch.
-func (r *CalicoManager) createPrepPR(baseBranch, prepBranch string) error {
-	pr := github.PullRequest{Repo: r.repo, Base: baseBranch, Head: prepBranch, Labels: github.InternalPRLabels, RepoRoot: r.repoRoot, Runner: r.runner}
-	if err := pr.Open(); err != nil {
-		return err
-	}
-	return r.switchToBaseBranch(baseBranch)
-}
-
-func (r *CalicoManager) switchToBaseBranch(baseBranch string) error {
-	if _, err := r.git("switch", "-f", baseBranch); err != nil {
-		return fmt.Errorf("failed to switch back to base branch %s: %w", baseBranch, err)
-	}
-	return nil
-}
-
-func (r *CalicoManager) prepPrereqs() error {
-	if err := r.validateGitHub(); err != nil {
-		return err
-	}
-	if !r.validate {
-		logrus.Warn("Skipping release preparation validation")
-		return nil
-	}
-
-	// Check that the git repo is clean.
-	if dirty, err := command.Git(r.runner).In(r.repoRoot).Dirty(); err != nil {
-		return fmt.Errorf("failed to check if git repo is clean: %w", err)
-	} else if dirty {
-		return fmt.Errorf("there are uncommitted changes in the repository, please commit or stash them before preparing the release")
-	}
-
-	if err := r.checkBranch(func() error {
-		// Check that we're not on the default branch (master). We never prep releases from the default branch.
-		name, err := r.determineBranch()
-		if err != nil {
-			return fmt.Errorf("failed to determine current git branch: %w", err)
-		}
-		if name == defaultBranch {
-			return fmt.Errorf("cannot cut release from branch: %s", name)
-		}
-		if !r.gitRef {
-			return nil
-		}
-		if _, ok := branch.ParseReleaseBranch(r.releaseBranchPrefix, name); !ok {
-			return fmt.Errorf("current branch is %s, expected to be a release branch with prefix %s. Please switch to the appropriate release branch to cut the release", name, r.releaseBranchPrefix)
-		}
-		// If publishing, check that we are not on a fork branch. We want to ensure releases are always cut from the main repo
-		owner, err := r.remoteOwner()
-		if err != nil {
-			return err
-		}
-		if owner != r.repo.Owner {
-			return fmt.Errorf("current git remote is %s, expected to be from %s. Please switch to a branch from the main repo to cut the release", owner, r.repo.Owner)
-		}
-		return nil
-	}); err != nil {
-		return err
-	}
-
-	// Check that the versions are release version.
-	if !version.IsOperatorRelease(r.operatorVersion) {
-		return fmt.Errorf("operator version (%s) is not a release version", r.operatorVersion)
-	}
-	if !r.calicoVersion.IsRelease() {
-		return fmt.Errorf("version (%s) is not a release version", r.calicoVersion.String())
-	}
-
-	return nil
 }
 
 // remoteOwner extracts the GitHub owner (org or user) from the configured git remote URL.

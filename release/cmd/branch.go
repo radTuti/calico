@@ -22,7 +22,6 @@ import (
 	cli "github.com/urfave/cli/v3"
 
 	"github.com/projectcalico/calico/release/internal/branch"
-	"github.com/projectcalico/calico/release/internal/plan"
 	"github.com/projectcalico/calico/release/pkg/manager/calico"
 )
 
@@ -69,20 +68,11 @@ var cutBranch = func(_ *Config, _ *cli.Command, opts []calico.Option) error {
 }
 
 func branchCutOptions(cfg *Config, c *cli.Command) []calico.Option {
-	return []calico.Option{
-		calico.WithRepo(c.String(orgFlag.Name), c.String(repoFlag.Name), c.String(repoRemoteFlag.Name)),
-		calico.WithRepoRoot(cfg.RepoRootDir),
-		calico.WithReleaseBranchPrefix(c.String(releaseBranchPrefixFlag.Name)),
+	return append(
+		managerOptions(cfg, c),
 		calico.WithMainBranch(c.String(mainBranchFlag.Name)),
 		calico.WithDevTagIdentifier(c.String(devTagSuffixFlag.Name)),
-		calico.WithValidation(c.Bool(validationFlag.Name)),
-		calico.WithReleaseBranchValidation(c.Bool(branchCheckFlag.Name)),
-		calico.WithPlanOptions(plan.Options{
-			Preview: c.Bool(planFlag.Name),
-			Local:   c.Bool(localFlag.Name),
-			Skip:    skipSet(c.StringSlice(skipFlagName)),
-		}),
-	}
+	)
 }
 
 func skipSet(ss []string) map[string]bool {

@@ -6,7 +6,7 @@ steps:
   - name: publish-release
     jobSize: large # do not use spot instances for this step
     requests: {cpu: 14, memory: 48Gi}
-    when: "GIT_REF_TYPE != 'PR' && GIT_BRANCH =~ '^build-v'"
+    when: "GIT_REF_TYPE != 'PR' && GIT_BRANCH =~ '^(release|build)-v'"
     timeout: 6h
     services:
       - docker

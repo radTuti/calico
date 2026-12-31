@@ -23,7 +23,6 @@ import (
 	"github.com/projectcalico/calico/release/internal/charts"
 	"github.com/projectcalico/calico/release/internal/operator"
 	"github.com/projectcalico/calico/release/internal/registry"
-	"github.com/projectcalico/calico/release/internal/version"
 )
 
 func operatorCommand(cfg *Config) *cli.Command {
@@ -144,7 +143,7 @@ var operatorFor = func(cfg *Config, c *cli.Command, pin pinned) (*operator.Opera
 }
 
 var releaseOperator = func(cfg *Config, c *cli.Command) (*operator.Operator, error) {
-	ver, operatorVer, err := version.DetermineVersion(charts.VersionSourceDirs(cfg.RepoRootDir))
+	ver, operatorVer, err := charts.Versions(cfg.RepoRootDir)
 	if err != nil {
 		return nil, err
 	}

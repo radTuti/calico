@@ -214,9 +214,18 @@ func Read(path, key string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading %s: %w", path, err)
 	}
-	spans, err := Edit{Key: key}.spans(src)
+	out, err := ReadBytes(src, key)
 	if err != nil {
 		return nil, fmt.Errorf("reading %s: %w", path, err)
+	}
+	return out, nil
+}
+
+// ReadBytes is Read for YAML already in memory.
+func ReadBytes(src []byte, key string) ([]string, error) {
+	spans, err := Edit{Key: key}.spans(src)
+	if err != nil {
+		return nil, err
 	}
 	out := make([]string, 0, len(spans))
 	for _, s := range spans {

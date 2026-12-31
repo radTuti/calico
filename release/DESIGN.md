@@ -10,8 +10,9 @@ description: Model, order rules and invariants of the release CLI in release/.
 `release/` builds the `release` CLI. It does three jobs:
 
 - **Branch cut:** creates a release branch and the dev tags that go with it.
-- **Release:** builds an official version from a release branch and publishes it
-  to registries and download locations.
+- **Release:** builds an official version from a release branch, or from the
+  build branch that adds its notes, and publishes it to registries and download
+  locations.
 - **Hashrelease:** builds a pre-release of one commit, named by its git hash,
   and publishes it to the hashrelease server for testing.
 
@@ -225,6 +226,10 @@ lacks its effect, so running the cut again finishes what is left.
 - Main's version changes through a PR, whose commit carries the next dev tag. A
   merge commit brings that tag to main; a squash does not. Main's version is then
   ahead of its newest dev tag, and a run only tags main.
+- A release takes its version from the tree and changes nothing in git but its
+  tag, so its commit must already hold its release notes.
+- A release from a build branch tags a commit that is not on the release branch
+  yet. Only a merge commit of the notes PR brings the tag there.
 
 ## Do's and Don'ts
 

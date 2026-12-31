@@ -61,32 +61,6 @@ func ran(r *command.Recorder, prefix string) bool {
 	return false
 }
 
-func TestRecordedReleaseBranch(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		out     string
-		err     error
-		want    string
-		wantErr bool
-	}{
-		{name: "reads the trailer", out: "release-v3.33\n", want: "release-v3.33"},
-		{name: "takes the first of several values", out: "release-v3.33\nrelease-v3.32\n", want: "release-v3.33"},
-		{name: "no trailer records none", out: "\n"},
-		{name: "a git failure is an error", err: &command.Error{Err: errFake, ExitCode: 128}, wantErr: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			g := fakeRunner(firstTwo, map[string]string{"log -1": tc.out}, map[string]error{"log -1": tc.err})
-			got, err := RecordedReleaseBranch(command.Git(g))
-			if (err != nil) != tc.wantErr {
-				t.Errorf("err = %v, want error %v", err, tc.wantErr)
-			}
-			if got != tc.want {
-				t.Errorf("got %q, want %q", got, tc.want)
-			}
-		})
-	}
-}
-
 func TestLocalBranchExists(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -162,60 +136,39 @@ func TestPushRefs(t *testing.T) {
 	}
 }
 
-func TestCheckBranchCurrent(t *testing.T) {
+func TestPushOver(t *testing.T) {
+	r := &command.Recorder{}
+	if err := pushOver(command.Git(r), "origin", false, "build", "abc123", "refs/heads/build"); err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{{"push", "--atomic", "origin", "--force-with-lease=refs/heads/build:abc123", "refs/heads/build"}}
+	if diff := cmp.Diff(want, gitArgs(r)); diff != "" {
+		t.Errorf("git calls (-want +got):\n%s", diff)
+	}
+}
+
+func TestCheckCurrent(t *testing.T) {
 	const (
-		src      = testPrefix + "-v3.33-1"
-		local    = "rev-parse --verify --quiet "
-		upstream = "rev-parse --abbrev-ref --symbolic-full-name master@{upstream}"
-		fix      = "sync it first"
+		src  = testPrefix + "-v3.33-1"
+		tip  = "rev-parse --verify --quiet FETCH_HEAD"
+		here = "rev-parse --verify --quiet refs/heads/" + src
+		fix  = "sync it first"
 	)
 	for _, tc := range []struct {
-		name         string
-		branch       string
-		remote       string
-		out          map[string]string
-		errs         map[string]error
-		want         []string
-		wantNotFetch bool
+		name   string
+		remote string
+		out    map[string]string
+		errs   map[string]error
+		want   []string
 	}{
-		{
-			name:   "level with the remote",
-			branch: src, remote: "origin",
-			out: map[string]string{local + src: localSHA, local + "origin/" + src: localSHA},
-		},
-		{
-			name:   "out of sync names the fix",
-			branch: src, remote: "origin",
-			out:  map[string]string{local + src: localSHA, local + "origin/" + src: remoteSHA},
-			want: []string{"not in sync with origin/" + src, fix},
-		},
-		{
-			name:   "not on the remote",
-			branch: src, remote: "origin",
-			out:  map[string]string{local + src: localSHA},
-			errs: map[string]error{local + "origin/" + src: errNoRef},
-			want: []string{"not in sync"},
-		},
-		{
-			name:   "no remote reads the configured upstream",
-			branch: "master",
-			out: map[string]string{
-				upstream:                  "upstream/master",
-				local + "master":          localSHA,
-				local + "upstream/master": localSHA,
-			},
-		},
-		{
-			name:         "no remote and no upstream fails before fetching",
-			branch:       "master",
-			errs:         map[string]error{upstream: errFake},
-			want:         []string{"no valid upstream"},
-			wantNotFetch: true,
-		},
+		{name: "level with the remote", remote: "origin", out: map[string]string{here: localSHA, tip: localSHA}},
+		{name: "out of sync names the fix", remote: "origin", out: map[string]string{here: localSHA, tip: remoteSHA}, want: []string{"not in sync with origin/" + src, fix}},
+		{name: "no local branch names the fix", remote: "origin", out: map[string]string{tip: remoteSHA}, errs: map[string]error{here: errNoRef}, want: []string{"not in sync with origin/" + src, fix}},
+		{name: "not on the remote", remote: "origin", errs: map[string]error{"fetch origin refs/heads/" + src: errFake}, want: []string{"fetching " + src + " from origin"}},
+		{name: "no remote", want: []string{"no git remote"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			g := fakeRunner(allArgs, tc.out, tc.errs)
-			err := checkBranchCurrent(command.Git(g), tc.branch, tc.remote, fix)
+			err := CheckCurrent(command.Git(fakeRunner(allArgs, tc.out, tc.errs)), src, tc.remote, fix)
 			if (err != nil) != (len(tc.want) > 0) {
 				t.Fatalf("error = %v, want one containing %q", err, tc.want)
 			}
@@ -224,11 +177,50 @@ func TestCheckBranchCurrent(t *testing.T) {
 					t.Errorf("error = %v, want one containing %q", err, want)
 				}
 			}
-			if ran(g, "fetch") == tc.wantNotFetch {
-				t.Errorf("fetched = %v, want %v", !tc.wantNotFetch, tc.wantNotFetch)
+		})
+	}
+}
+
+func TestReadCheckout(t *testing.T) {
+	for _, tc := range []struct {
+		branch string
+		want   Checkout
+	}{
+		{"master", Checkout{Kind: OnMain}},
+		{"release-v3.33", Checkout{Kind: OnRelease, ReleaseBranch: "release-v3.33"}},
+		{"release-v3.33-1", Checkout{Kind: OnRelease, ReleaseBranch: "release-v3.33-1"}},
+		{"build-v3.33.1", Checkout{Kind: OnBuild, ReleaseBranch: "release-v3.33"}},
+		{"build-v3.33.2", Checkout{Kind: OnOther}},
+		{"other-v3.33", Checkout{Kind: OnOther}},
+		{"feature-foo", Checkout{Kind: OnOwnStream}},
+		{"MASTER", Checkout{Kind: OnOther}},
+	} {
+		t.Run(tc.branch, func(t *testing.T) {
+			tc.want.Name = tc.branch
+			g := command.Git(fakeRunner(allArgs, map[string]string{"rev-parse --abbrev-ref HEAD": tc.branch}, nil))
+			got, err := ReadCheckout(g, "release", mustVersion(t, "v3.33.1"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("ReadCheckout() (-want +got):\n%s", diff)
 			}
 		})
 	}
+
+	t.Run("a detached HEAD", func(t *testing.T) {
+		g := command.Git(fakeRunner(allArgs, map[string]string{"rev-parse --abbrev-ref HEAD": "HEAD"}, nil))
+		if _, err := ReadCheckout(g, "release", mustVersion(t, "v3.33.1")); err == nil || !strings.Contains(err.Error(), "detached HEAD") {
+			t.Errorf("ReadCheckout() = %v, want an error about the detached HEAD", err)
+		}
+	})
+
+	t.Run("no release branch prefix", func(t *testing.T) {
+		g := command.Git(fakeRunner(allArgs, map[string]string{"rev-parse --abbrev-ref HEAD": "release-v3.33"}, nil))
+		if _, err := ReadCheckout(g, "", mustVersion(t, "v3.33.1")); err == nil || !strings.Contains(err.Error(), "prefix is not set") {
+			t.Errorf("ReadCheckout() = %v, want an error about the prefix", err)
+		}
+	})
 }
 
 func TestReleaseBranch(t *testing.T) {
@@ -332,21 +324,6 @@ func TestHasOwnStream(t *testing.T) {
 		t.Run(branch, func(t *testing.T) {
 			if got := HasOwnStream(branch); got != want {
 				t.Errorf("HasOwnStream(%q) = %v, want %v", branch, got, want)
-			}
-		})
-	}
-}
-
-func TestIsBuildBranch(t *testing.T) {
-	for branch, want := range map[string]bool{
-		"build-v3.29.0":  true,
-		"build-v3.29":    false,
-		"build-v3.29.0x": false,
-		"release-v3.29":  false,
-	} {
-		t.Run(branch, func(t *testing.T) {
-			if got := IsBuildBranch(branch); got != want {
-				t.Errorf("IsBuildBranch(%q) = %v, want %v", branch, got, want)
 			}
 		})
 	}

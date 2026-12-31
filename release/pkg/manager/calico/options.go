@@ -102,13 +102,6 @@ func WithOperatorImage(registry, image, version string) Option {
 	}
 }
 
-func WithOperatorVersion(version string) Option {
-	return func(r *CalicoManager) error {
-		r.operatorVersion = version
-		return nil
-	}
-}
-
 func WithOutputDir(outputDir string) Option {
 	return func(r *CalicoManager) error {
 		r.outputDir = outputDir

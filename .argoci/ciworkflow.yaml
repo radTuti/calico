@@ -112,7 +112,7 @@ promotions:
         groups: ["engineering-release"]
     ref:
       pr: false
-      branch: ^build-v
+      branch: ^(release|build)-v
 
   - name: create-release-branch
     workflowFile: .argoci/promotions/cut-branch.yaml
@@ -130,7 +130,7 @@ promotions:
     requires: none
     ref:
       pr: false
-      branch: ^release-v
+      branch: ^(release|build)-v
 
 # The Makefiles expect the tree at its GOPATH location inside the build image.
 #

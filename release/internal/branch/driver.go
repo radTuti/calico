@@ -206,6 +206,43 @@ func (d *Driver) CutNodes(c Cut) ([]plan.Node, error) {
 	return append(nodes, bump...), nil
 }
 
+// Run runs nodes, then returns to the branch it started on.
+func (d *Driver) Run(nodes ...plan.Node) (err error) {
+	p, err := plan.New(d.Plan, nodes...)
+	if err != nil {
+		return err
+	}
+	g := command.Git(command.Runner(d.Runner)).In(d.RepoRoot)
+	start, err := g.Branch()
+	if err != nil {
+		return fmt.Errorf("determining current branch: %w", err)
+	}
+	defer func() { returnTo(g, start, err != nil) }()
+	return p.Run()
+}
+
+// returnTo switches back to start, so that a rerun never starts from the branch
+// this run made.
+func returnTo(g command.GitRunner, start string, failed bool) {
+	cur, err := g.Branch()
+	if err == nil && cur == start {
+		return
+	}
+	if err == nil && failed {
+		// Switching would carry a failed step's half-made edits to start.
+		var dirty bool
+		if dirty, err = g.Dirty(); err == nil && dirty {
+			err = fmt.Errorf("uncommitted changes on %s", cur)
+		}
+	}
+	if err == nil {
+		_, err = g.Run("switch", start)
+	}
+	if err != nil {
+		logrus.WithError(err).Warnf("The run did not return to %s. Run `git switch -f %s` before trying again, which drops uncommitted changes", start, start)
+	}
+}
+
 // checkFresh requires a clean tree, and every base at its remote's commit.
 func (d *Driver) checkFresh(g command.GitRunner, source string) error {
 	var errs []error
@@ -225,12 +262,12 @@ func (d *Driver) checkBases(g command.GitRunner, source string) error {
 	if tagName, ok := strings.CutPrefix(source, tagRefPrefix); ok {
 		return CheckTagPushed(g, tagName, d.Remote)
 	}
-	mainFix := fmt.Sprintf("run `git checkout %s && git pull` before cutting", d.MainBranch)
-	if err := checkBranchCurrent(g, d.MainBranch, "", mainFix); err != nil {
+	mainFix := fmt.Sprintf("run `git checkout %s && git pull %s %s` before cutting", d.MainBranch, d.Remote, d.MainBranch)
+	if err := CheckCurrent(g, d.MainBranch, d.Remote, mainFix); err != nil {
 		return fmt.Errorf("check %s is current: %w", d.MainBranch, err)
 	}
 	if source != d.MainBranch {
-		if err := checkBranchCurrent(g, source, d.Remote, "sync it before cutting"); err != nil {
+		if err := CheckCurrent(g, source, d.Remote, "sync it before cutting"); err != nil {
 			return fmt.Errorf("check %s is current: %w", source, err)
 		}
 	}

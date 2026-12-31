@@ -142,7 +142,7 @@ func (f *cutFixture) run() error {
 	if err != nil {
 		return err
 	}
-	return f.driver.RunCut(nodes...)
+	return f.driver.Run(nodes...)
 }
 
 func (f *cutFixture) mustRun(t *testing.T) {
@@ -177,7 +177,7 @@ func (f *cutFixture) runMain(t *testing.T) error {
 	if err != nil {
 		return err
 	}
-	return f.driver.RunCut(nodes...)
+	return f.driver.Run(nodes...)
 }
 
 func refs(t *testing.T, dir string) []string {
@@ -215,6 +215,13 @@ func TestCutNodesFlow(t *testing.T) {
 			if got := gitHeadSubject(t, f.remote, ref); got != want {
 				t.Errorf("%s head = %q, want %q", ref, got, want)
 			}
+		}
+		body, err := command.Git(command.RealRunner).In(f.remote).Run("log", "-1", "--format=%b", testPRBranch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(body, "merge commit, which brings the tag "+testDevTag+" to master") {
+			t.Errorf("the PR does not say how to merge it: %q", body)
 		}
 		if got := runGit(t, f.remote, "show", testDerived+":VERSION"); got != "v3.33.0" {
 			t.Errorf("%s version = %q, want the one main had", testDerived, got)
@@ -356,7 +363,7 @@ func TestBumpNodes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := f.driver.RunCut(nodes...); err != nil {
+		if err := f.driver.Run(nodes...); err != nil {
 			t.Fatal(err)
 		}
 		head := "bump-" + testDerived + "-v3.33.1"
@@ -367,6 +374,111 @@ func TestBumpNodes(t *testing.T) {
 			t.Errorf("opened PRs (-want +got):\n%s", diff)
 		}
 	})
+}
+
+func TestChangeNodes(t *testing.T) {
+	const head, msg = "release-notes-v3.33.0", "Release notes for v3.33.0"
+	// setup returns a clone with the change proposed, and a func to propose it again.
+	setup := func(t *testing.T) (*cutFixture, func(notes string)) {
+		t.Helper()
+		f := newCutFixture(t)
+		change := func(notes string) {
+			t.Helper()
+			nodes, err := f.driver.ChangeNodes(Change{
+				Base: "master", Head: head, Message: msg,
+				Edit: func() ([]string, error) {
+					writeFile(t, f.root, "notes.md", notes+"\n")
+					return []string{"notes.md"}, nil
+				},
+			}, "notes")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.driver.Run(nodes...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		change("the notes")
+		return f, change
+	}
+	commit := func(t *testing.T, f *cutFixture, branch, file string) {
+		t.Helper()
+		runGit(t, f.root, "checkout", "-q", branch)
+		writeFile(t, f.root, file, file+"\n")
+		runGit(t, f.root, "add", file)
+		runGit(t, f.root, "commit", "-q", "-m", "Add "+file)
+		runGit(t, f.root, "checkout", "-q", "master")
+	}
+
+	t.Run("proposes the change", func(t *testing.T) {
+		f, _ := setup(t)
+		if got := runGit(t, f.remote, "show", head+":notes.md"); got != "the notes" {
+			t.Errorf("notes on the remote's %s = %q", head, got)
+		}
+		if got := gitHeadSubject(t, f.root, head); got != msg {
+			t.Errorf("commit subject = %q", got)
+		}
+		if got := runGit(t, f.root, "branch", "--show-current"); got != "master" {
+			t.Errorf("ended on %s, want master", got)
+		}
+		if diff := cmp.Diff([]string{"master<-" + head}, f.openPRs); diff != "" {
+			t.Errorf("opened PRs (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("a rerun remakes it on the newest base", func(t *testing.T) {
+		f, change := setup(t)
+		commit(t, f, "master", "later.txt")
+		runGit(t, f.root, "push", "-q", "origin", "master")
+		change("newer notes")
+		if got := runGit(t, f.remote, "show", head+":notes.md"); got != "newer notes" {
+			t.Errorf("notes on the remote = %q, want the newer ones", got)
+		}
+		if got := runGit(t, f.remote, "log", "--format=%s", "master.."+head); got != msg {
+			t.Errorf("commits over the newest base = %q, want one", got)
+		}
+	})
+
+	for _, tc := range []struct {
+		name string
+		edit func(t *testing.T, f *cutFixture)
+	}{
+		{"someone's commit on the remote", func(t *testing.T, f *cutFixture) {
+			commit(t, f, head, "edit.txt")
+			runGit(t, f.root, "push", "-q", "origin", head)
+			runGit(t, f.root, "branch", "-q", "-D", head)
+		}},
+		{"a commit that was never pushed", func(t *testing.T, f *cutFixture) { commit(t, f, head, "edit.txt") }},
+		{"one commit that is not the tool's", func(t *testing.T, f *cutFixture) {
+			runGit(t, f.root, "checkout", "-q", head)
+			runGit(t, f.root, "commit", "-q", "--amend", "-m", "my notes")
+			runGit(t, f.root, "push", "-q", "-f", "origin", head)
+			runGit(t, f.root, "checkout", "-q", "master")
+		}},
+		{"a release tag", func(t *testing.T, f *cutFixture) {
+			runGit(t, f.root, "tag", "-a", "v3.33.0", "-m", "release", head)
+			runGit(t, f.root, "push", "-q", "origin", "v3.33.0")
+		}},
+	} {
+		t.Run("a rerun leaves it alone with "+tc.name, func(t *testing.T) {
+			f, change := setup(t)
+			tc.edit(t, f)
+			local, before := branchTip(t, f.root, head), runGit(t, f.remote, "for-each-ref")
+			change("newer notes")
+			if diff := cmp.Diff(before, runGit(t, f.remote, "for-each-ref")); diff != "" {
+				t.Errorf("refs on the remote (-want +got):\n%s", diff)
+			}
+			if got := branchTip(t, f.root, head); got != local {
+				t.Errorf("the local branch moved from %q to %q", local, got)
+			}
+		})
+	}
+}
+
+// branchTip returns the commit the local branch name is at, or "".
+func branchTip(t *testing.T, root, name string) string {
+	t.Helper()
+	return runGit(t, root, "for-each-ref", "--format=%(objectname)", "refs/heads/"+name)
 }
 
 func TestTagNodes(t *testing.T) {
@@ -424,7 +536,7 @@ func TestTagNodes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := f.driver.RunCut(nodes...); err != nil {
+		if err := f.driver.Run(nodes...); err != nil {
 			t.Fatal(err)
 		}
 		if got, want := runGit(t, f.remote, "rev-parse", testRetag+"^{commit}"), runGit(t, f.remote, "rev-parse", "master"); got != want {
@@ -471,16 +583,33 @@ func TestCheckFresh(t *testing.T) {
 			},
 		},
 		{
-			name: "main off its upstream fails",
+			name: "main off its remote fails",
 			setup: func(t *testing.T, f *cutFixture) {
 				runGit(t, f.root, "commit", "-q", "--allow-empty", "-m", "unpushed")
 			},
-			want: "git checkout master && git pull",
+			want: "git checkout master && git pull origin master",
+		},
+		{
+			name: "main level with the fork it tracks, but behind the remote, fails",
+			setup: func(t *testing.T, f *cutFixture) {
+				fork := t.TempDir()
+				runGit(t, fork, "init", "-q", "--bare")
+				runGit(t, f.root, "remote", "add", "fork", fork)
+				runGit(t, f.root, "push", "-q", "-u", "fork", "master")
+				runGit(t, f.root, "commit", "-q", "--allow-empty", "-m", "newer")
+				runGit(t, f.root, "push", "-q", "origin", "master")
+				runGit(t, f.root, "reset", "-q", "--hard", "HEAD~1")
+			},
+			want: "master is not in sync with origin/master",
 		},
 		{
 			name: "a source off its remote fails",
 			setup: func(t *testing.T, f *cutFixture) {
 				runGit(t, f.root, "branch", "release-v3.32")
+				runGit(t, f.root, "push", "-q", "origin", "release-v3.32")
+				runGit(t, f.root, "commit", "-q", "--allow-empty", "-m", "newer")
+				runGit(t, f.root, "push", "-q", "origin", "HEAD:release-v3.32")
+				runGit(t, f.root, "reset", "-q", "--hard", "HEAD~1")
 				f.cut.Source = "release-v3.32"
 			},
 			want: "release-v3.32 is not in sync with origin/release-v3.32",

@@ -22,7 +22,6 @@ import (
 	"github.com/projectcalico/calico/release/internal/charts"
 	"github.com/projectcalico/calico/release/internal/hashreleaseserver"
 	"github.com/projectcalico/calico/release/internal/registry"
-	"github.com/projectcalico/calico/release/internal/version"
 )
 
 func chartsCommand(cfg *Config) *cli.Command {
@@ -124,7 +123,7 @@ var pinnedChart = func(cfg *Config, c *cli.Command, pin pinned) (*charts.Chart, 
 			BaseDir:        charts.OutputDir(h.Source),
 		}, nil
 	}
-	ver, _, err := version.DetermineVersion(charts.VersionSourceDirs(cfg.RepoRootDir))
+	ver, _, err := charts.Versions(cfg.RepoRootDir)
 	if err != nil {
 		return nil, err
 	}

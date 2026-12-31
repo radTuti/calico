@@ -112,6 +112,32 @@ func TestCreateTag(t *testing.T) {
 	}
 }
 
+func TestTagNodePreflight(t *testing.T) {
+	const describe = "describe --exact-match --tags --match " + command.VersionTags + " HEAD"
+	for _, tc := range []struct {
+		name     string
+		onHEAD   string // empty: HEAD has no tag
+		validate bool
+		wantErr  bool
+	}{
+		{name: "HEAD already carries another release tag", onHEAD: "v3.29.0", validate: true, wantErr: true},
+		{name: "HEAD carries this release's tag on a rerun", onHEAD: testTag, validate: true},
+		{name: "HEAD has no release tag", validate: true},
+		{name: "skipped without validation", onHEAD: "v3.29.0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			errs := map[string]error{}
+			if tc.onHEAD == "" {
+				errs[describe] = errNoRef
+			}
+			g := command.Git(fakeRunner(allArgs, map[string]string{describe: tc.onHEAD}, errs))
+			if err := TagNode(g, testTag, tc.validate).Preflight(); (err != nil) != tc.wantErr {
+				t.Errorf("Preflight = %v, want error %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestTagUpload(t *testing.T) {
 	const (
 		remote    = "origin"

@@ -174,39 +174,3 @@ func ReleaseBranchEdits(derived, stream string) []Edit {
 		{File: "process/testing/aso/install-calico.sh", Pattern: `: \$\{RELEASE_STREAM:="[a-zA-Z0-9.-]+"\} # Default to [a-zA-Z0-9.-]+`, Replacement: fmt.Sprintf(`: $${RELEASE_STREAM:="%s"} # Default to %s`, stream, stream)},
 	}
 }
-
-// RunCut runs a cut's nodes, then returns to the branch it started on.
-func (d *Driver) RunCut(nodes ...plan.Node) error {
-	p, err := plan.New(d.Plan, nodes...)
-	if err != nil {
-		return err
-	}
-	g := command.Git(command.Runner(d.Runner)).In(d.RepoRoot)
-	start, err := g.Branch()
-	if err != nil {
-		return fmt.Errorf("determining current branch: %w", err)
-	}
-	if err := p.Run(); err != nil {
-		if cur, curErr := g.Branch(); curErr == nil && cur != start && !leaveClean(g, start) {
-			logrus.Warnf("The cut stopped on %s. Fix the problem, then run `git switch -f %s` before cutting again", cur, start)
-		}
-		return err
-	}
-	if d.Plan.Preview {
-		return nil
-	}
-	if _, err := g.Run("switch", start); err != nil {
-		logrus.WithError(err).Warnf("The cut is done, but %s could not be checked out", start)
-	}
-	return nil
-}
-
-// leaveClean switches to start when that loses no work, so that a rerun never
-// cuts from the branch this run made.
-func leaveClean(g command.GitRunner, start string) bool {
-	if dirty, err := g.Dirty(); err != nil || dirty {
-		return false
-	}
-	_, err := g.Run("switch", start)
-	return err == nil
-}

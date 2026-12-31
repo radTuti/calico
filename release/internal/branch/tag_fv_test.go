@@ -53,6 +53,76 @@ func TestCheckTagPushed(t *testing.T) {
 	wantErr(t, CheckTagPushed(g, "v3.23.1", "origin"), "does not match")
 }
 
+func TestCheckTagFree(t *testing.T) {
+	const tagName = "v3.33.0"
+	root := initGitRepo(t)
+	remote := initGitRemote(t, root)
+	g := realGit(root)
+	check := func(want string) {
+		t.Helper()
+		err := CheckTagFree(g, tagName, "origin")
+		if want != "" {
+			wantErr(t, err, want)
+		} else if err != nil {
+			t.Errorf("CheckTagFree() = %v, want nil", err)
+		}
+	}
+
+	check("")
+	runGit(t, root, "tag", "-a", tagName, "-m", "Release")
+	runGit(t, root, "push", "-q", "origin", tagName)
+	check("")
+
+	runGit(t, root, "commit", "-q", "--allow-empty", "-m", "after the release")
+	check("already exists at")
+	runGit(t, root, "tag", "-d", tagName)
+	check("is already on origin at")
+
+	runGit(t, remote, "tag", "-d", tagName)
+	check("")
+	if err := CheckTagFree(g, tagName, ""); err != nil {
+		t.Errorf("with no remote: %v", err)
+	}
+}
+
+func TestTagNode(t *testing.T) {
+	const tagName = "v3.33.0"
+	root := initGitRepo(t)
+	g := realGit(root)
+	build := func(wantTag bool) {
+		t.Helper()
+		n := TagNode(g, tagName, true)
+		for _, step := range []func() error{n.Preflight, n.Do, n.Verify, n.Rollback} {
+			if err := step(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := runGit(t, root, "tag", "-l", tagName) != ""; got != wantTag {
+			t.Errorf("tag left after the rollback = %v, want %v", got, wantTag)
+		}
+	}
+
+	build(false)
+	runGit(t, root, "tag", "-a", tagName, "-m", "from an earlier build")
+	build(true)
+}
+
+func TestCheckHEADOnRemote(t *testing.T) {
+	root := initGitRepo(t)
+	initGitRemote(t, root)
+	g := realGit(root)
+	runGit(t, root, "commit", "-q", "--allow-empty", "-m", "newer")
+	runGit(t, root, "push", "-q", "origin", "master")
+	runGit(t, root, "checkout", "-q", "HEAD~1")
+	if err := CheckHEADOnRemote(g, "origin", "master"); err != nil {
+		t.Errorf("an older commit of the branch: %v", err)
+	}
+	runGit(t, root, "commit", "-q", "--allow-empty", "-m", "never pushed")
+	wantErr(t, CheckHEADOnRemote(g, "origin", "master"), "HEAD is not on origin's master")
+	wantErr(t, CheckHEADOnRemote(g, "origin", "release-v3.33"), "fetching release-v3.33 from origin")
+	wantErr(t, CheckHEADOnRemote(g, "", "master"), "no git remote")
+}
+
 func TestNextDevTag(t *testing.T) {
 	root := initGitRepo(t)
 	initGitRemote(t, root)

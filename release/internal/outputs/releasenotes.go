@@ -17,6 +17,7 @@ package outputs
 import (
 	"context"
 	_ "embed"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -29,19 +30,24 @@ import (
 	"github.com/google/go-github/v53/github"
 	"github.com/sirupsen/logrus"
 
+	"github.com/projectcalico/calico/release/internal/branch"
+	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/defaults"
 	"github.com/projectcalico/calico/release/internal/fsutil"
+	"github.com/projectcalico/calico/release/internal/plan"
 	"github.com/projectcalico/calico/release/internal/version"
 )
 
 const ReleaseNotesDir = "release-notes"
 
-const ReleaseNotesStep = "release-notes"
+const (
+	ReleaseNotesStep = "release-notes"
+	prepNotesStep    = "prep-notes"
+)
 
 const (
 	releaseNoteRequiredLabel = "release-note-required"
 	closedState              = issueState("closed")
-	openState                = issueState("open")
 	allState                 = issueState("all")
 )
 
@@ -215,7 +221,7 @@ func ReleaseNotes(githubClient *github.Client, owner, repoRootDir, outputDir str
 	milestone := ver.Milestone(defaults.ProductName)
 	releaseNoteDataList := []*ReleaseNoteIssueData{}
 	opts := &github.MilestoneListOptions{
-		State: string(openState),
+		State: string(allState),
 	}
 	prIssues := []*github.Issue{}
 	for _, repo := range repos {
@@ -293,4 +299,117 @@ func CheckReleaseNotes(path string) error {
 		return fmt.Errorf("release notes file is invalid: %s is empty", path)
 	}
 	return nil
+}
+
+// CheckCommittedNotes fails unless HEAD holds ver's notes, which the GitHub
+// release links to.
+func CheckCommittedNotes(g command.GitRunner, ver version.Version) error {
+	path := ReleaseNoteFilePath("", ver.String())
+	size, err := g.Run("cat-file", "-s", "HEAD:"+path)
+	if err != nil {
+		return fmt.Errorf("no committed release notes at %s; `make release-prep` opens the PR that adds them: %w", path, err)
+	}
+	if strings.TrimSpace(size) == "0" {
+		return fmt.Errorf("release notes at %s are empty", path)
+	}
+	return nil
+}
+
+// Notes writes one version's release notes.
+type Notes struct {
+	RepoRoot string
+	Owner    string
+
+	// Client and Version are functions so that a plan with notes off needs
+	// neither a credential nor a version.
+	Client  func() *github.Client
+	Version func() (version.Version, error)
+}
+
+// BuildNode returns the step that writes the notes under outputDir.
+func (n Notes) BuildNode(outputDir string, on bool) plan.Node {
+	return plan.Node{
+		Name: ReleaseNotesStep,
+		When: func() bool { return on },
+		Do:   func() error { return n.write(filepath.Join(outputDir, ReleaseNotesDir)) },
+		Verify: func() error {
+			ver, err := n.Version()
+			if err != nil {
+				return err
+			}
+			return CheckReleaseNotes(ReleaseNoteFilePath(outputDir, ver.String()))
+		},
+	}
+}
+
+func (n Notes) write(dir string) error {
+	ver, err := n.Version()
+	if err != nil {
+		return err
+	}
+	_, err = ReleaseNotes(n.Client(), n.Owner, n.RepoRoot, dir, ver)
+	return err
+}
+
+// NotesPR is the PR that adds the notes to a release branch.
+type NotesPR struct {
+	Base string
+
+	// Ready reports whether Base can take the notes for this version. Base is at
+	// the remote's commit by then.
+	Ready func() error
+}
+
+// PrepNodes returns the steps that commit the notes to the version's build branch
+// and open the PR.
+func (n Notes) PrepNodes(d *branch.Driver, p NotesPR) ([]plan.Node, error) {
+	ver, err := n.Version()
+	if err != nil {
+		return nil, err
+	}
+	nodes, err := d.ChangeNodes(branch.Change{
+		Base:    p.Base,
+		Head:    branch.BuildBranch(ver),
+		Message: "Release notes for " + ver.String(),
+		Edit:    func() ([]string, error) { return []string{ReleaseNoteFilePath("", ver.String())}, n.write("") },
+	}, ReleaseNotesStep)
+	if err != nil {
+		return nil, err
+	}
+	if !nodes[0].When() {
+		logrus.Warnf("%s has other commits or a tag, so its release notes are not written again. To update them, merge %s into it and run `make release-notes` there", branch.BuildBranch(ver), p.Base)
+	}
+	check := plan.Node{Name: prepNotesStep, Preflight: func() error { return p.check(d, ver) }}
+	return append([]plan.Node{check}, nodes...), nil
+}
+
+func (p NotesPR) check(d *branch.Driver, ver version.Version) error {
+	path := ReleaseNoteFilePath("", ver.String())
+	g := command.Git(command.Runner(d.Runner)).In(d.RepoRoot)
+	fix := fmt.Sprintf("run `git checkout %s && git pull %s %s` before writing release notes", p.Base, d.Remote, p.Base)
+	if err := branch.CheckCurrent(g, p.Base, d.Remote, fix); err != nil {
+		return err
+	}
+	// Writing them again would undo the edits people made to them.
+	if _, err := g.Run("cat-file", "-e", p.Base+":"+path); err == nil {
+		return fmt.Errorf("%s already has %s; open a PR to change it", p.Base, path)
+	}
+	// The dirty check does not see untracked files, and this one may hold edits.
+	draft, err := g.Run("ls-files", "--others", "--", path)
+	if err != nil {
+		return fmt.Errorf("look for a draft of the release notes: %w", err)
+	}
+	if draft != "" {
+		return fmt.Errorf("%s is not committed; move or delete it, since it would be overwritten", path)
+	}
+	errs := []error{p.Ready()}
+	if !d.Validate {
+		return errors.Join(errs...)
+	}
+	if dirty, err := g.Dirty(); err != nil {
+		errs = append(errs, err)
+	} else if dirty {
+		errs = append(errs, fmt.Errorf("there are uncommitted changes in the repository, please commit or stash them before writing release notes"))
+	}
+	return errors.Join(errs...)
 }

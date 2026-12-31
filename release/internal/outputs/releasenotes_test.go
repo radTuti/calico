@@ -15,12 +15,21 @@
 package outputs
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 
 	approvals "github.com/approvals/go-approval-tests"
+	"github.com/google/go-github/v53/github"
+
+	"github.com/projectcalico/calico/release/internal/defaults"
+	"github.com/projectcalico/calico/release/internal/version"
 )
 
 func TestOutputReleaseNotes(t *testing.T) {
@@ -76,4 +85,60 @@ func TestCheckReleaseNotes(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReleaseNotes(t *testing.T) {
+	const milestone = 7
+	mux := http.NewServeMux()
+	reply := func(w http.ResponseWriter, v any) {
+		if err := json.NewEncoder(w).Encode(v); err != nil {
+			t.Error(err)
+		}
+	}
+	mux.HandleFunc("GET /repos/projectcalico/{repo}/milestones", func(w http.ResponseWriter, r *http.Request) {
+		// GitHub lists only open milestones unless asked for the rest.
+		if s := r.URL.Query().Get("state"); s != "all" && s != "closed" {
+			reply(w, []any{})
+			return
+		}
+		reply(w, []any{map[string]any{"number": milestone, "title": defaults.ProductName + " v3.30.0", "state": "closed"}})
+	})
+	mux.HandleFunc("GET /repos/projectcalico/{repo}/issues", func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("repo") != "calico" {
+			reply(w, []any{})
+			return
+		}
+		reply(w, []any{map[string]any{
+			"number": 1, "state": "closed", "title": "a fix",
+			"body":         "```release-note\nFixes a thing.\n```",
+			"labels":       []any{map[string]any{"name": releaseNoteRequiredLabel}},
+			"pull_request": map[string]any{"url": "https://example.test/pulls/1"},
+		}})
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	client := github.NewClient(srv.Client())
+	base, err := url.Parse(srv.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.BaseURL = base
+
+	t.Run("a closed milestone still gives notes", func(t *testing.T) {
+		ver, err := version.New("v3.30.0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		path, err := ReleaseNotes(client, "projectcalico", "", t.TempDir(), ver)
+		if err != nil {
+			t.Fatal(err)
+		}
+		notes, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(notes), "Fixes a thing.") {
+			t.Errorf("notes lack the PR's note:\n%s", notes)
+		}
+	})
 }

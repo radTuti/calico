@@ -80,4 +80,5 @@ steps:
           - name: MARVIN_GITHUB_READ_TOKEN
             as: GITHUB_TOKEN
     commands: |
+      . "${CI_HOME}/${CI_GIT_DIR}/.argoci/scripts/release/fetch_tags.sh"
       make postrelease-checks
