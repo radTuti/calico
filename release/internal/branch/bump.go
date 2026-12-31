@@ -15,6 +15,7 @@
 package branch
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/plan"
+	"github.com/projectcalico/calico/release/internal/version"
 )
 
 const (
@@ -35,6 +37,9 @@ const (
 
 var bumpSteps = changeSteps{bumpVersionStep, pushBumpStep, openBumpPRStep}
 
+// BumpSteps are the steps that move a release branch on, which makes no dev tag.
+var BumpSteps = bumpSteps.names()
+
 type PullRequest interface {
 	// Open succeeds when the PR is already open.
 	Open() error
@@ -45,6 +50,9 @@ type PullRequest interface {
 // Change is one commit put to a branch through a PR.
 type Change struct {
 	Base string
+
+	// From is the commit Head starts at. Empty means the local Base.
+	From string
 
 	// Head is the PR's branch.
 	Head string
@@ -118,18 +126,19 @@ func (d *Driver) changeNodes(c Change, steps changeSteps, pushNeeds []string, re
 		// What a push waits for would make one already done look out of date.
 		pushNeeds = nil
 	}
+	from := cmp.Or(c.From, c.Base)
 	refs = append([]string{"refs/heads/" + c.Head}, refs...)
 	return []plan.Node{
 		{
 			Name: steps.commit,
 			When: when(write),
 			Do: func() error {
-				if err := resetBranch(g, c.Head, c.Base); err != nil {
+				if err := resetBranch(g, c.Head, from); err != nil {
 					return err
 				}
 				return commitEdits(g, c.Head, c.Message, c.Edit)
 			},
-			Verify: func() error { return requireAhead(g, c.Head, c.Base) },
+			Verify: func() error { return requireAhead(g, c.Head, from) },
 		},
 		{
 			Name:     steps.push,
@@ -197,6 +206,9 @@ type Bump struct {
 	Base    string
 	Version string
 
+	// From is as in Change.
+	From string
+
 	// DevTag goes on the PR's commit, so a merge commit brings it to Base.
 	// Empty makes no tag.
 	DevTag string
@@ -234,7 +246,7 @@ func (d *Driver) BumpNodes(b Bump, requires ...string) ([]plan.Node, error) {
 	}
 	g := command.Git(command.Runner(d.Runner)).In(d.RepoRoot)
 	c := Change{
-		Base: b.Base, Head: b.head(), Message: "Begin development for " + b.Version,
+		Base: b.Base, From: b.From, Head: b.head(), Message: "Begin development for " + b.Version,
 		Edit: func() ([]string, error) { return b.SetVersion(b.Version) },
 	}
 	if b.DevTag == "" {
@@ -258,6 +270,57 @@ If it was merged any other way, check out and pull %[2]s, then run the branch cu
 		Do:     func() error { return CreateTag(g, b.DevTag, TagCommit(c.Head), moveTag()) },
 		Verify: func() error { return requireTagAt(g, b.DevTag, c.Head) },
 	}), nil
+}
+
+// NextReleaseVersion is the version a stream's branch releases after ver.
+var NextReleaseVersion = func(ver version.Version, stream string) (version.Version, error) {
+	return ver.NextReleaseVersion()
+}
+
+// NextVersionOptions is what moving a release branch on takes from the product.
+type NextVersionOptions struct {
+	Branch       string
+	BranchPrefix string
+	Released     version.Version
+
+	// VersionAt returns the version the files name at ref.
+	VersionAt func(g command.GitRunner, ref string) (version.Version, error)
+
+	// SetVersion is as in Bump.
+	SetVersion func(ver string) ([]string, error)
+}
+
+// NextVersionNodes returns the steps that move a release branch on from the
+// version just released, or none when it already moved.
+func (d *Driver) NextVersionNodes(o NextVersionOptions, requires ...string) ([]plan.Node, error) {
+	if err := d.validate(); err != nil {
+		return nil, err
+	}
+	stream, ok := ParseReleaseBranch(o.BranchPrefix, o.Branch)
+	if !ok {
+		return nil, fmt.Errorf("%s is not a release branch", o.Branch)
+	}
+	g := command.Git(command.Runner(d.Runner)).In(d.RepoRoot)
+	// The release may run from a branch other than Branch, with no local copy of it.
+	from, err := fetchBranch(g, d.Remote, o.Branch)
+	if err != nil {
+		return nil, err
+	}
+	at, err := o.VersionAt(g, from)
+	if err != nil {
+		return nil, fmt.Errorf("%s on %s: %w", o.Branch, d.Remote, err)
+	}
+	if at.String() != o.Released.String() {
+		logrus.WithFields(logrus.Fields{"branch": o.Branch, "version": at}).Info("The release branch has already moved on")
+		return nil, nil
+	}
+	next, err := NextReleaseVersion(o.Released, stream)
+	if err != nil {
+		return nil, fmt.Errorf("version after %s: %w", o.Released, err)
+	}
+	return d.BumpNodes(Bump{
+		Base: o.Branch, From: from, Version: next.String(), SetVersion: o.SetVersion,
+	}, requires...)
 }
 
 // tagNodes returns the steps that tag base when its version arrived without the

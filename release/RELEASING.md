@@ -195,11 +195,16 @@ You need them for the steps you run yourself.
      previous latest release.
    - `docker buildx imagetools inspect quay.io/calico/calico:vX.Y.Z` finds the
      image.
+   - This shows an open PR that sets the branch to `vX.Y.Z+1`:
+
+     ```sh
+     gh pr list -R projectcalico/calico --head bump-release-vX.Y-vX.Y.Z+1
+     ```
 
    **If it fails:** fix the cause and run the job again on the same commit.
    Publish is safe to repeat: it skips what is already published.
 
-### 3. Merge the release notes PR
+### 3. Merge the open PRs
 
 1. **Run (Manual):** if you released from `build-vX.Y.Z`, merge the release notes
    PR with a merge commit. Don't squash or rebase it, since the `vX.Y.Z` tag is
@@ -210,6 +215,17 @@ You need them for the steps you run yourself.
    ```sh
    git fetch --tags origin release-vX.Y
    git tag --merged FETCH_HEAD vX.Y.Z
+   ```
+
+2. **Run (Manual):** approve the PR that sets `release-vX.Y` to `vX.Y.Z+1`. It
+   merges by itself once its checks pass. Merge it soon: until then, the branch
+   still holds the version that is already released.
+
+   **Check:** this prints `vX.Y.Z+1`.
+
+   ```sh
+   git fetch origin release-vX.Y
+   git show FETCH_HEAD:charts/calico/values.yaml | grep '^version:'
    ```
 
 ### After the release

@@ -101,7 +101,7 @@ flowchart LR
         sums --> dest{release?}
         dest -- hashrelease --> server[hashrelease server]
         dest -- release --> tag[git tag] --> gh[GitHub release]
-        gh --> index[helm index]
+        gh --> index[helm index] --> bump[next version PR]
     end
     build --> publish
 ```
@@ -112,8 +112,8 @@ set the order:
 - Registries publish before `metadata.yaml` is written, because metadata records
   the digests they produced.
 - An index goes after everything it names. An index that names a missing file
-  breaks its clients. The helm index goes last, since it points at GitHub
-  release download URLs.
+  breaks its clients. The helm index goes after the GitHub release, since it
+  points at that release's download URLs.
 - `SHA256SUMS`, if written, is the last write into the upload directory, so it
   covers `metadata.yaml` and every other file there.
 - The list stops at the first failure, since a later upload may depend on an
@@ -227,7 +227,8 @@ lacks its effect, so running the cut again finishes what is left.
   merge commit brings that tag to main; a squash does not. Main's version is then
   ahead of its newest dev tag, and a run only tags main.
 - A release takes its version from the tree and changes nothing in git but its
-  tag, so its commit must already hold its release notes.
+  tag, so its commit must already hold its release notes. Its last step moves
+  the release branch on through a PR, with no dev tag.
 - A release from a build branch tags a commit that is not on the release branch
   yet. Only a merge commit of the notes PR brings the tag there.
 

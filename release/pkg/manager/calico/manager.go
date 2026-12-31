@@ -69,7 +69,7 @@ var (
 		archives.WindowsStep, archives.Step,
 	}
 	sharedPublishSteps      = []string{operator.Step, images.Step, charts.Step, outputs.MetadataStep, outputs.ChecksumStep}
-	releasePublishSteps     = []string{branch.PushTagStep, github.ReleaseStep, charts.IndexStep}
+	releasePublishSteps     = slices.Concat([]string{branch.PushTagStep, github.ReleaseStep, charts.IndexStep}, branch.BumpSteps)
 	hashreleasePublishSteps = []string{hashreleaseserver.PublishStep}
 
 	PrepSteps = func() []string { return branch.ChangeSteps(outputs.ReleaseNotesStep) }
@@ -874,11 +874,41 @@ func (r *CalicoManager) PublishRelease() error {
 	if r.publishNodes != nil {
 		nodes = r.publishNodes
 	}
+	bump, err := r.bumpNodes()
+	if err != nil {
+		return err
+	}
+	if len(bump) > 0 {
+		return r.branchDriver(bumpPRLabels).Run(append(nodes(), bump...)...)
+	}
 	p, err := plan.New(r.planOptions, nodes()...)
 	if err != nil {
 		return err
 	}
 	return p.Run()
+}
+
+// bumpNodes returns the steps that move the release branch on to its next
+// version. With no tag pushed, the version is not released yet.
+func (r *CalicoManager) bumpNodes() ([]plan.Node, error) {
+	if r.isHashRelease || !r.gitRef {
+		return nil, nil
+	}
+	at, err := r.checkout()
+	if err != nil {
+		return nil, err
+	}
+	if at.ReleaseBranch == "" {
+		logrus.Warn("Not on a release branch, so there is no version to move on")
+		return nil, nil
+	}
+	return r.branchDriver(bumpPRLabels).NextVersionNodes(branch.NextVersionOptions{
+		Branch:       at.ReleaseBranch,
+		BranchPrefix: r.releaseBranchPrefix,
+		Released:     r.calicoVersion,
+		VersionAt:    versionAt,
+		SetVersion:   r.setVersion,
+	}, branch.PushTagStep)
 }
 
 func (r *CalicoManager) publishPlan() []plan.Node {

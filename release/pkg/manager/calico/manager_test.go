@@ -932,6 +932,109 @@ func calicoRepoWithRemote() github.Repo {
 	return repo
 }
 
+func TestBumpNodes(t *testing.T) {
+	values := func(ver string) string {
+		return "tigeraOperator:\n  version: v1.38.2\ncalicoctl:\n  tag: " + ver + "\n"
+	}
+	// The remote's release branch names ver.
+	remoteAt := func(f *fakeRunner, ver string) *fakeRunner {
+		const chart = "charts/tigera-operator/values.yaml"
+		return f.on("git rev-parse --verify --quiet FETCH_HEAD", "abc123", nil).
+			on("git ls-tree --name-only abc123 -- "+chart, chart, nil).
+			on("git show abc123:"+chart, values(ver), nil)
+	}
+	manager := func(t *testing.T, f *fakeRunner) *CalicoManager {
+		t.Helper()
+		return &CalicoManager{
+			runner: f, repoRoot: t.TempDir(), repo: calicoRepoWithRemote(), calicoVersion: testVersion(t, "v3.30.0"),
+			releaseBranchPrefix: "release", gitRef: true,
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		branch  string
+		at      string
+		edit    func(*CalicoManager)
+		want    []string
+		wantErr string
+	}{
+		{name: "a release branch still at the version moves on", at: "v3.30.0", want: branch.BumpSteps},
+		{name: "a branch that already moved on is left alone", at: "v3.30.1"},
+		{name: "a branch that moved further is left alone", at: "v3.30.2"},
+		{name: "a build branch moves its release branch on", branch: "build-v3.30.0", at: "v3.30.0", want: branch.BumpSteps},
+		{name: "another version's build branch moves nothing", branch: "build-v3.30.1", at: "v3.30.0"},
+		{name: "another branch has no version to move", branch: "feature-foo", at: "v3.30.0"},
+		{name: "a hashrelease moves nothing", at: "v3.30.0", edit: func(r *CalicoManager) { r.isHashRelease = true }},
+		{name: "a run that pushes no tag moves nothing", at: "v3.30.0", edit: func(r *CalicoManager) { r.gitRef = false }},
+		{name: "no remote", at: "v3.30.0", edit: func(r *CalicoManager) { r.repo.Remote = "" }, wantErr: "no remote repository"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			name := tc.branch
+			if name == "" {
+				name = "release-v3.30"
+			}
+			f := remoteAt(newFakeRunner().on("git rev-parse --abbrev-ref HEAD", name, nil), tc.at)
+			r := manager(t, f)
+			if tc.edit != nil {
+				tc.edit(r)
+			}
+			nodes, err := r.bumpNodes()
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Errorf("bumpNodes() = %v, want an error containing %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var on []string
+			for _, n := range nodes {
+				if n.When == nil || n.When() {
+					on = append(on, n.Name)
+				}
+			}
+			if diff := cmp.Diff(tc.want, on); diff != "" {
+				t.Errorf("nodes that run (-want +got):\n%s", diff)
+			}
+			if tc.want != nil && !f.ran("git ls-remote origin refs/heads/bump-release-v3.30-v3.30.1") {
+				t.Errorf("did not look for the v3.30.1 bump branch (calls: %v)", f.calls())
+			}
+		})
+	}
+
+	t.Run("the next version is worked out from the stream, whatever the prefix", func(t *testing.T) {
+		saved := branch.NextReleaseVersion
+		t.Cleanup(func() { branch.NextReleaseVersion = saved })
+		var got string
+		branch.NextReleaseVersion = func(ver version.Version, stream string) (version.Version, error) {
+			got = stream
+			return saved(ver, stream)
+		}
+		r := manager(t, remoteAt(newFakeRunner().on("git rev-parse --abbrev-ref HEAD", "test-release-v3.30-1", nil), "v3.30.0"))
+		r.releaseBranchPrefix = "test-release"
+		if _, err := r.bumpNodes(); err != nil {
+			t.Fatal(err)
+		}
+		if got != "v3.30-1" {
+			t.Errorf("stream = %q, want v3.30-1", got)
+		}
+	})
+
+	t.Run("a bump that cannot be planned stops the run before anything publishes", func(t *testing.T) {
+		r := manager(t, newFakeRunner().on("git rev-parse --abbrev-ref HEAD", "release-v3.30", nil))
+		published := false
+		r.operator = operator.Driver{Do: func() error { published = true; return nil }}
+		err := r.PublishRelease()
+		if err == nil || !strings.Contains(err.Error(), "release-v3.30 on origin") {
+			t.Errorf("PublishRelease() = %v, want an error about release-v3.30 on origin", err)
+		}
+		if published {
+			t.Error("published the operator")
+		}
+	})
+}
+
 func TestCheckPPA(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -2624,6 +2727,9 @@ func TestPublishNodes(t *testing.T) {
 			{r: &CalicoManager{isHashRelease: true, calicoVersion: testVersion(t, "v3.30.0"), outputDir: t.TempDir()}, want: HashreleasePublishSteps()},
 		} {
 			got := names(tc.r)[1:]
+			if !tc.r.isHashRelease {
+				got = append(got, branch.BumpSteps...)
+			}
 			if diff := cmp.Diff(tc.want, got); diff != "" {
 				t.Errorf("skip list (-want +got):\n%s", diff)
 			}
