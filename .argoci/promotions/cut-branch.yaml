@@ -14,6 +14,11 @@ steps:
     timeout: 30m
     requests: {cpu: 1500m, memory: 4Gi}
     when: "GIT_REF_TYPE != 'PR' && GIT_BRANCH == 'master'"
+    secretBundles:
+      - name: oss-release-publisher
+        keys:
+          - name: MARVIN_GITHUB_TOKEN
+            as: GITHUB_TOKEN
     prologue: |
       . "${CI_HOME}/${CI_GIT_DIR}/.argoci/scripts/release/checkout_branch.sh"
     commands: |

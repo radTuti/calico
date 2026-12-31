@@ -8,3 +8,5 @@ else
   export BRANCH_NAME="${CI_GIT_BRANCH}"
 fi
 git -C "${CI_HOME}/${CI_GIT_DIR}" checkout -q -B "${BRANCH_NAME}"
+git config --global user.name marvin-tigera
+git config --global user.email marvin-tigera@users.noreply.github.com
