@@ -1020,6 +1020,67 @@ func TestPublishSkipsAlreadyPublishedUnits(t *testing.T) {
 	}
 }
 
+func TestCheckVersions(t *testing.T) {
+	const reg, ver = "quay.io/calico", "v3.30.0"
+	for _, tc := range []struct {
+		name    string
+		images  []string
+		version string
+		label   string
+		output  string
+		err     error
+		wantErr string
+	}{
+		{name: "the version it was built as", images: []string{"calico", "node"}, label: ver, output: "Version:      v3.30.0\nBuild date:   now\n"},
+		{name: "a stale binary under a fresh label", images: []string{"node"}, label: ver, output: "Version:      v3.29.4\n", wantErr: "quay.io/calico/node:v3.30.0: reports version v3.29.4"},
+		{name: "a longer version that starts the same", images: []string{"whisker"}, label: "v3.30.01", wantErr: "is labelled version"},
+		{name: "a build on the dev tag's own commit", images: []string{"node"}, version: "v3.30.0-0.dev-0-g111111111111", label: "v3.30.0-0.dev-0-g111111111111", output: "Version: v3.30.0-0.dev\n"},
+		{name: "a dev build from a dirty tree", images: []string{"whisker"}, version: "v3.30.0-0.dev-5-g111111111111", label: "v3.30.0-0.dev-5-g111111111111-dirty", wantErr: "is labelled version v3.30.0-0.dev-5-g111111111111-dirty"},
+		{name: "a release built from a dirty tree", images: []string{"whisker"}, label: ver + "-dirty", wantErr: "is labelled version v3.30.0-dirty"},
+		{name: "a release binary built from a dirty tree", images: []string{"node"}, label: ver, output: "Version: v3.30.0-dirty\n", wantErr: "reports version v3.30.0-dirty"},
+		{name: "a binary that reports no version", images: []string{"calico"}, label: ver, output: "usage", wantErr: "reports no version"},
+		{name: "an image with only a label", images: []string{"whisker"}, label: ver + "\n"},
+		{name: "a label from git describe", images: []string{"whisker"}, label: ver + "-0-g111111111111"},
+		{name: "another labelled version", images: []string{"whisker"}, label: "v3.29.4", wantErr: "is labelled version v3.29.4"},
+		{name: "no label", images: []string{"new-thing"}, wantErr: "has no version label"},
+		{name: "a missing image", images: []string{"calico"}, err: errors.New("no such image"), wantErr: "no such image"},
+		{name: "windows images are not run", images: []string{"node-windows"}, err: errors.New("cannot run")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			version := tc.version
+			if version == "" {
+				version = ver
+			}
+			r := &command.Recorder{Reply: func(c command.Call) (string, error) {
+				if c.Args[0] == "inspect" {
+					return tc.label, tc.err
+				}
+				return tc.output, tc.err
+			}}
+			err := CheckVersions(r, []string{reg}, tc.images, version)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Errorf("CheckVersions() = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("CheckVersions() = %v, want an error containing %q", err, tc.wantErr)
+			}
+		})
+	}
+
+	t.Run("every problem is reported at once", func(t *testing.T) {
+		r := &command.Recorder{Reply: func(command.Call) (string, error) { return "", nil }}
+		err := CheckVersions(r, []string{reg, "docker.io/calico"}, []string{"calico", "node"}, ver)
+		for _, want := range []string{"quay.io/calico/calico", "quay.io/calico/node", "docker.io/calico/calico", "docker.io/calico/node"} {
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("CheckVersions() = %v, want an error naming %s", err, want)
+			}
+		}
+	})
+}
+
 // A failed lookup says nothing about what is published, so publishing over it
 // could move a released tag.
 func TestPublishOnUnresolvableDigest(t *testing.T) {

@@ -19,12 +19,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/sirupsen/logrus"
 
 	"github.com/projectcalico/calico/release/internal/archives"
+	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/env"
 	"github.com/projectcalico/calico/release/internal/fsutil"
 	"github.com/projectcalico/calico/release/internal/imagescanner"
@@ -92,6 +94,70 @@ func (s settings) unitBuilt(u unit) (bool, error) {
 		return false, s.Errorf("%w", &MissingError{Images: missing})
 	}
 	return true, nil
+}
+
+var buildInfoVersion = regexp.MustCompile(`(?m)^Version:\s+(\S+)\s*$`)
+
+// versionCommands ask an image's binary for its version
+var versionCommands = map[string]string{
+	"calico": "version",
+	"node":   "versions",
+}
+
+// CheckVersions fails unless every image in names exists in every registry at
+// version, and was built as version. Windows images cannot run here, so they
+// are not checked.
+func CheckVersions(r command.CommandRunner, registries, names []string, version string) error {
+	var errs []error
+	for _, name := range names {
+		if strings.HasSuffix(name, windowsImageSuffix) {
+			continue
+		}
+		for _, reg := range registries {
+			ref := fmt.Sprintf("%s/%s:%s", reg, name, version)
+			if err := checkVersion(r, ref, name, version); err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", ref, err))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func checkVersion(r command.CommandRunner, ref, name, version string) error {
+	label, err := r.Run("docker", []string{"inspect", "--format={{ index .Config.Labels \"org.opencontainers.image.version\" }}", ref})
+	if err != nil {
+		return fmt.Errorf("get version label: %w", err)
+	}
+	if label = strings.TrimSpace(label); label == "" {
+		return fmt.Errorf("has no version label")
+	}
+	if !sameBuild(label, version) {
+		return fmt.Errorf("is labelled version %s", label)
+	}
+	cmd, ok := versionCommands[name]
+	if !ok {
+		return nil
+	}
+	out, err := r.Run("docker", []string{"run", "--rm", ref, cmd})
+	if err != nil {
+		return fmt.Errorf("get version: %w", err)
+	}
+	m := buildInfoVersion.FindStringSubmatch(out)
+	if m == nil {
+		return fmt.Errorf("reports no version")
+	}
+	if !sameBuild(m[1], version) {
+		return fmt.Errorf("reports version %s", m[1])
+	}
+	return nil
+}
+
+var onTag = regexp.MustCompile(`-0-g[0-9a-f]+$`)
+
+// sameBuild allows for git describe, which can add "-0-g<sha>" on a tagged
+// commit.
+func sameBuild(got, want string) bool {
+	return onTag.ReplaceAllString(got, "") == onTag.ReplaceAllString(want, "")
 }
 
 // Archive returns a contributor per image directory, so the release archive

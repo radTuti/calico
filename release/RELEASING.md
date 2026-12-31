@@ -174,7 +174,7 @@ You need them for the steps you run yourself.
    **Check:** `gh pr checks <PR number> -R projectcalico/calico` shows every
    check passing.
 4. **Run (Manual):** for a `vX.Y.0` release only, create a Calico X.Y.x PPA in
-   Launchpad.
+   Launchpad, named `calico-X.Y`. The build stops without it.
 5. **Run (Manual):** close the `Calico vX.Y.Z` milestone. Move anything still
    open in it to the next milestone first.
 

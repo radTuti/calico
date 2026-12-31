@@ -607,28 +607,6 @@ func TestCheckTagAtHEAD(t *testing.T) {
 	}
 }
 
-func TestAssertImageVersions(t *testing.T) {
-	t.Run("checks the images it is given without sweeping", func(t *testing.T) {
-		const ver = "v3.30.0"
-		f := newFakeRunner().on("docker inspect", ver, nil)
-		r := &CalicoManager{
-			runner:          f,
-			calicoVersion:   testVersion(t, ver),
-			imageRegistries: []string{"quay.io/calico"},
-			releaseImages:   func() ([]string, error) { return []string{"whisker"}, nil },
-		}
-		if err := r.assertImageVersions(); err != nil {
-			t.Fatalf("assertImageVersions: %v", err)
-		}
-		if f.ran("make") {
-			t.Errorf("ran make, want the given list used: %v", f.calls())
-		}
-		if !f.ran("docker inspect") {
-			t.Errorf("did not inspect whisker: %v", f.calls())
-		}
-	})
-}
-
 func TestOwnerFromRemoteURL(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -1040,6 +1018,62 @@ func TestPreHashreleaseValidate(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCheckPPA(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		status  int
+		local   bool
+		wantErr string
+		wantReq bool
+	}{
+		{name: "the PPA exists", status: http.StatusOK, wantReq: true},
+		{name: "no PPA", status: http.StatusNotFound, wantReq: true, wantErr: "no calico-3.30 PPA"},
+		{name: "Launchpad is down", status: http.StatusServiceUnavailable, wantReq: true},
+		{name: "a local release needs no PPA", status: http.StatusNotFound, local: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				got = append(got, req.URL.Path)
+				w.WriteHeader(tc.status)
+			}))
+			defer srv.Close()
+			r := &CalicoManager{ppasURL: srv.URL, calicoVersion: testVersion(t, "v3.30.2"), planOptions: plan.Options{Local: tc.local}}
+			err := r.checkPPA()
+			if tc.wantErr == "" && err != nil {
+				t.Errorf("checkPPA() = %v, want nil", err)
+			}
+			if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Errorf("checkPPA() = %v, want an error containing %q", err, tc.wantErr)
+			}
+			var want []string
+			if tc.wantReq {
+				want = []string{"/calico-3.30"}
+			}
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Errorf("requests (-want +got):\n%s", diff)
+			}
+		})
+	}
+
+	t.Run("an unreachable Launchpad does not stop a release", func(t *testing.T) {
+		srv := httptest.NewServer(nil)
+		srv.Close()
+		if err := (&CalicoManager{ppasURL: srv.URL, calicoVersion: testVersion(t, "v3.30.2")}).checkPPA(); err != nil {
+			t.Errorf("checkPPA() = %v, want nil", err)
+		}
+	})
+
+	t.Run("the release preflight reports a missing PPA", func(t *testing.T) {
+		srv := httptest.NewServer(http.NotFoundHandler())
+		defer srv.Close()
+		r := &CalicoManager{runner: newFakeRunner(), repoRoot: t.TempDir(), ppasURL: srv.URL, calicoVersion: testVersion(t, "v3.30.2"), imageRegistries: []string{"example.test/calico"}}
+		if err := r.PreReleaseValidate(); err == nil || !strings.Contains(err.Error(), "no calico-3.30 PPA") {
+			t.Errorf("PreReleaseValidate() = %v, want an error about the PPA", err)
+		}
+	})
 }
 
 func TestPreReleaseValidate(t *testing.T) {

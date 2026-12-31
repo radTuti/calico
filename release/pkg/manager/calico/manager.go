@@ -19,12 +19,13 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sirupsen/logrus"
 
@@ -92,6 +93,9 @@ var (
 	// Default defaultRegistries to which all release images are pushed.
 	defaultRegistries = registry.DefaultCalicoRegistries
 
+	// defaultPPAsURL lists the PPAs that hold the OpenStack packages.
+	defaultPPAsURL = "https://launchpad.net/~project-calico/+archive/ubuntu"
+
 	calicoRepo = github.Repo{Owner: defaults.ProjectCalicoOrg, Name: defaults.CalicoRepoName}
 
 	defaultBranch = defaults.Branch
@@ -108,6 +112,7 @@ func NewManager(opts ...Option) (*CalicoManager, error) {
 	// Configure defaults here.
 	b := &CalicoManager{
 		runner:           command.RealRunner,
+		ppasURL:          defaultPPAsURL,
 		productCode:      defaults.ProductCode,
 		validate:         true,
 		validateBranch:   true,
@@ -162,6 +167,9 @@ type CalicoManager struct {
 
 	// The product code for the release.
 	productCode string
+
+	// ppasURL is where the release's PPA must exist. Empty checks for none.
+	ppasURL string
 
 	// The abs path of the root of the repository.
 	repoRoot string
@@ -756,12 +764,35 @@ func (r *CalicoManager) PreReleaseValidate() error {
 		return fmt.Errorf("attempt to release from a shallow clone is not possible")
 	}
 
-	// Assert that manifests are using the correct version.
-	if err := manifests.AssertVersions(r.manifestValues(), manifests.WithRunner(r.runner)); err != nil {
-		return err
-	}
+	return errors.Join(
+		manifests.AssertVersions(r.manifestValues(), manifests.WithRunner(r.runner)),
+		r.checkPPA(),
+		r.releasePrereqs(),
+	)
+}
 
-	return r.releasePrereqs()
+// checkPPA fails when the release stream has no PPA, which only a person can
+// create. Its packages upload after the release is out, too late to find that.
+func (r *CalicoManager) checkPPA() error {
+	if r.ppasURL == "" || r.planOptions.Local {
+		return nil
+	}
+	sv := r.calicoVersion.Semver()
+	name := fmt.Sprintf("calico-%d.%d", sv.Major(), sv.Minor())
+	resp, err := (&http.Client{Timeout: 30 * time.Second}).Get(r.ppasURL + "/" + name)
+	if err != nil {
+		logrus.WithError(err).Warnf("Could not check for the %s PPA", name)
+		return nil
+	}
+	defer func() { _ = resp.Body.Close() }()
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		return fmt.Errorf("no %s PPA in Launchpad for the OpenStack packages; create it first", name)
+	default:
+		logrus.WithField("status", resp.Status).Warnf("Could not check for the %s PPA", name)
+	}
+	return nil
 }
 
 func (r *CalicoManager) BuildHelm() error {
@@ -920,7 +951,7 @@ func (r *CalicoManager) uploads() []distribution.Upload {
 				if r.isHashRelease && !r.images {
 					return nil
 				}
-				return r.assertImageVersions()
+				return r.checkImageVersions()
 			}},
 			Requires: r.beforeImagesPublish(),
 			Verify: func() error {
@@ -1037,53 +1068,16 @@ func (r *CalicoManager) releasedComponents() map[string]registry.Component {
 }
 
 // Check that the images exists with the correct version.
-func (r *CalicoManager) assertImageVersions() error {
-	logrus.Info("Checking built images exists with the correct version")
-	buildInfoVersionRegex := regexp.MustCompile(`(?m)^Version:\s+(.*)$`)
+func (r *CalicoManager) checkImageVersions() error {
 	list := r.releaseImages
 	if list == nil {
 		list = func() ([]string, error) { return images.ReleaseImages(r.runner, r.repoRoot) }
 	}
-	imgs, err := list()
+	names, err := list()
 	if err != nil {
-		return fmt.Errorf("failed to determine release images: %w", err)
+		return fmt.Errorf("release images list: %w", err)
 	}
-	for _, img := range imgs {
-		switch img {
-		case "calico":
-			for _, reg := range r.imageRegistries {
-				out, err := r.docker("run", "--rm", fmt.Sprintf("%s/%s:%s", reg, img, r.calicoVersion.String()), "version")
-				if err != nil {
-					return fmt.Errorf("failed to run get version from %s image: %s", img, err)
-				} else if len(buildInfoVersionRegex.FindStringSubmatch(out)) == 0 {
-					return fmt.Errorf("version does not match for image %s/%s:%s", reg, img, r.calicoVersion.String())
-				}
-			}
-		case "cni-windows", "node-windows":
-			// Skip windows images
-		case "third-party-cni-plugins", "envoy-gateway", "envoy-proxy", "envoy-ratelimit", "istio-install-cni", "istio-pilot", "istio-proxyv2", "istio-ztunnel", "whisker":
-			for _, reg := range r.imageRegistries {
-				out, err := r.docker("inspect", `--format='{{ index .Config.Labels "org.opencontainers.image.version" }}'`, fmt.Sprintf("%s/%s:%s", reg, img, r.calicoVersion.String()))
-				if err != nil {
-					return fmt.Errorf("failed to run get version from %s image: %s", img, err)
-				} else if !strings.Contains(out, r.calicoVersion.String()) {
-					return fmt.Errorf("version does not match for image %s/%s:%s", reg, img, r.calicoVersion.String())
-				}
-			}
-		case "node":
-			for _, reg := range r.imageRegistries {
-				out, err := r.docker("run", "--rm", fmt.Sprintf("%s/%s:%s", reg, img, r.calicoVersion.String()), "versions")
-				if err != nil {
-					return fmt.Errorf("failed to run get version from %s image: %s", img, err)
-				} else if len(buildInfoVersionRegex.FindStringSubmatch(out)) == 0 {
-					return fmt.Errorf("version does not match for image %s/%s:%s", reg, img, r.calicoVersion.String())
-				}
-			}
-		default:
-			return fmt.Errorf("unknown image: %s, update assertion to include validating image", img)
-		}
-	}
-	return nil
+	return images.CheckVersions(r.runner, r.imageRegistries, names, r.calicoVersion.String())
 }
 
 // Prerequisites specific to publishing a release.
@@ -1561,10 +1555,6 @@ func (r *CalicoManager) determineBranch() (string, error) {
 		return "", fmt.Errorf("not on a branch")
 	}
 	return strings.TrimSpace(out), nil
-}
-
-func (r *CalicoManager) docker(args ...string) (string, error) {
-	return r.runner.Run("docker", args)
 }
 
 func (r *CalicoManager) git(args ...string) (string, error) {
