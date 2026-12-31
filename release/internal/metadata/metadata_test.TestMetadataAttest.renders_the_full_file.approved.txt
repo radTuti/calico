@@ -1,0 +1,35 @@
+version: v3.30.0
+# Deprecated, use components.operator.version instead.
+operatorVersion: v1.38.0
+# Deprecated, use components instead.
+images:
+    - quay.io/calico/node:v3.30.0
+    - quay.io/tigera/operator:v1.38.0
+# Deprecated, use charts.version instead.
+helmChartVersion: v3.30.0
+source:
+    repository: https://github.com/projectcalico/calico
+    commit: abc123
+    branch: release-v3.30
+    tag: v3.30.0
+charts:
+    version: v3.30.0
+    index: https://example.com/charts
+    entries:
+        crds:
+            image: quay.io/calico/charts/crds:v3.30.0
+            digest: sha256:aaa
+            url: https://example.com/crds-v3.30.0.tgz
+artifacts:
+    - name: release.tgz
+      size: 5
+      sha256: abc
+      url: https://example.com/release.tgz
+components:
+    node:
+        version: v3.30.0
+        image: quay.io/calico/node:v3.30.0
+    operator:
+        version: v1.38.0
+        image: quay.io/tigera/operator:v1.38.0
+        digest: sha256:aaa

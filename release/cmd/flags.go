@@ -138,27 +138,11 @@ var (
 	}
 	skipFlagName = "skip"
 	skipFlag     = func(validSteps []string) *cli.StringSliceFlag {
-		return &cli.StringSliceFlag{
-			Name:     skipFlagName,
-			Category: stepControlCategory,
-			Sources:  cli.EnvVars("SKIP_STEPS"),
-			Usage:    "Step names to skip. Valid: " + strings.Join(validSteps, ", "),
-			Action: func(_ context.Context, _ *cli.Command, vals []string) error {
-				if validSteps == nil { // no validations to run
-					return nil
-				}
-				unknown := []string{}
-				for _, v := range vals {
-					if !slices.Contains(validSteps, v) {
-						unknown = append(unknown, v)
-					}
-				}
-				if len(unknown) > 0 {
-					return fmt.Errorf("unknown --skip steps %q; valid steps: %s", unknown, strings.Join(validSteps, ", "))
-				}
-				return nil
-			},
-		}
+		return stepNamesFlag(skipFlagName, "SKIP_STEPS", "Step names to skip", validSteps)
+	}
+	stepFlagName = "step"
+	stepFlag     = func(validSteps []string) *cli.StringSliceFlag {
+		return stepNamesFlag(stepFlagName, "STEPS", "Step names to run, skipping the rest", validSteps)
 	}
 	forceFlag = &cli.BoolFlag{
 		Name:     "force",
@@ -167,6 +151,34 @@ var (
 		Sources:  cli.EnvVars("FORCE"),
 	}
 )
+
+// stepNamesFlag leaves the names unchecked when validSteps is nil.
+func stepNamesFlag(name, envVar, usage string, validSteps []string) *cli.StringSliceFlag {
+	if validSteps != nil {
+		usage += ". Valid: " + strings.Join(validSteps, ", ")
+	}
+	return &cli.StringSliceFlag{
+		Name:     name,
+		Category: stepControlCategory,
+		Sources:  cli.EnvVars(envVar),
+		Usage:    usage,
+		Action: func(_ context.Context, _ *cli.Command, vals []string) error {
+			if validSteps == nil {
+				return nil
+			}
+			var unknown []string
+			for _, v := range vals {
+				if !slices.Contains(validSteps, v) {
+					unknown = append(unknown, v)
+				}
+			}
+			if len(unknown) > 0 {
+				return fmt.Errorf("unknown --%s steps %q; valid steps: %s", name, unknown, strings.Join(validSteps, ", "))
+			}
+			return nil
+		},
+	}
+}
 
 // Development flags are flags used to control development behavior of the release process
 var (

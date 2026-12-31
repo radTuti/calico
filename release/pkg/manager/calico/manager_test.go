@@ -15,6 +15,7 @@
 package calico
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -37,6 +38,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.yaml.in/yaml/v3"
 
+	"github.com/projectcalico/calico/release/internal/archives"
 	"github.com/projectcalico/calico/release/internal/binaries"
 	"github.com/projectcalico/calico/release/internal/branch"
 	"github.com/projectcalico/calico/release/internal/charts"
@@ -48,6 +50,7 @@ import (
 	"github.com/projectcalico/calico/release/internal/images"
 	"github.com/projectcalico/calico/release/internal/imagescanner"
 	"github.com/projectcalico/calico/release/internal/manifests"
+	"github.com/projectcalico/calico/release/internal/metadata"
 	"github.com/projectcalico/calico/release/internal/operator"
 	"github.com/projectcalico/calico/release/internal/outputs"
 	"github.com/projectcalico/calico/release/internal/pinnedversion"
@@ -271,7 +274,7 @@ func TestBuild(t *testing.T) {
 
 	t.Run("skipping a step the archive stages fails before anything builds", func(t *testing.T) {
 		f, m := release(t)
-		m.planOptions.Skip = map[string]bool{binaries.Step: true}
+		m.planOptions.Steps = plan.StepOptions{Skip: []string{binaries.Step}}
 		err := m.Build()
 		if err == nil || !strings.Contains(err.Error(), `requires "binaries"`) {
 			t.Fatalf("Build() error = %v, want a missing binaries requirement", err)
@@ -290,7 +293,7 @@ func TestBuild(t *testing.T) {
 		m.buildNodes = func() []plan.Node {
 			return []plan.Node{{Name: "custom", Do: do("custom")}, {Name: "skipped", Do: do("skipped")}}
 		}
-		m.planOptions.Skip = map[string]bool{"skipped": true}
+		m.planOptions.Steps = plan.StepOptions{Skip: []string{"skipped"}}
 		if err := m.Build(); err != nil {
 			t.Fatalf("Build() unexpected error: %v", err)
 		}
@@ -1241,7 +1244,7 @@ func TestResolveContainerImages(t *testing.T) {
 		for _, u := range withoutImages(t, newFakeRunner()).uploads() {
 			kinds = append(kinds, u.Handler.Name())
 		}
-		resolve, meta := slices.Index(kinds, "images"), slices.Index(kinds, outputs.MetadataStep)
+		resolve, meta := slices.Index(kinds, "images"), slices.Index(kinds, metadata.Step)
 		if resolve != 0 || meta < resolve {
 			t.Errorf("uploads %v: images must come first, before metadata", kinds)
 		}
@@ -2080,7 +2083,7 @@ func TestPublishNodes(t *testing.T) {
 	t.Run("a release tags, then releases, then indexes the charts", func(t *testing.T) {
 		r := &CalicoManager{calicoVersion: testVersion(t, "v3.30.0"), repo: github.Repo{Owner: "projectcalico", Name: "calico"}, outputDir: t.TempDir()}
 		want := []string{
-			prepPublishStep, operator.Step, images.Step, charts.Step, outputs.MetadataStep, outputs.ChecksumStep,
+			prepPublishStep, operator.Step, images.Step, charts.Step, metadata.Step, outputs.ChecksumStep,
 			branch.PushTagStep, github.ReleaseStep, charts.IndexStep,
 		}
 		if diff := cmp.Diff(want, names(r)); diff != "" {
@@ -2090,7 +2093,7 @@ func TestPublishNodes(t *testing.T) {
 
 	t.Run("a hashrelease ends with the hashrelease upload", func(t *testing.T) {
 		r := &CalicoManager{isHashRelease: true, calicoVersion: testVersion(t, "v3.30.0"), outputDir: t.TempDir()}
-		want := []string{prepPublishStep, operator.Step, images.Step, charts.Step, outputs.MetadataStep, outputs.ChecksumStep, distribution.HashreleasePublishStep}
+		want := []string{prepPublishStep, operator.Step, images.Step, charts.Step, metadata.Step, outputs.ChecksumStep, distribution.HashreleasePublishStep}
 		if diff := cmp.Diff(want, names(r)); diff != "" {
 			t.Errorf("nodes (-want +got):\n%s", diff)
 		}
@@ -2147,7 +2150,7 @@ func TestPublishNodes(t *testing.T) {
 			{
 				name: "metadata reads the image records",
 				r:    &CalicoManager{calicoVersion: testVersion(t, "v3.30.0"), outputDir: t.TempDir()},
-				node: outputs.MetadataStep,
+				node: metadata.Step,
 				want: []string{images.Step},
 			},
 			{
@@ -2156,20 +2159,20 @@ func TestPublishNodes(t *testing.T) {
 					calicoVersion: testVersion(t, "v3.30.0"), outputDir: t.TempDir(),
 					operator: operator.Driver{Do: func() error { return nil }}, helmCharts: true,
 				},
-				node: outputs.MetadataStep,
+				node: metadata.Step,
 				want: []string{images.Step, operator.Step, charts.Step},
 			},
 			{
 				name: "checksums cover the metadata",
 				r:    &CalicoManager{calicoVersion: testVersion(t, "v3.30.0"), outputDir: t.TempDir()},
 				node: outputs.ChecksumStep,
-				want: []string{outputs.MetadataStep},
+				want: []string{metadata.Step},
 			},
 			{
 				name: "a hashrelease ships the metadata and checksums",
 				r:    &CalicoManager{isHashRelease: true, calicoVersion: testVersion(t, "v3.30.0"), outputDir: t.TempDir()},
 				node: distribution.HashreleasePublishStep,
-				want: []string{outputs.ChecksumStep, outputs.MetadataStep},
+				want: []string{outputs.ChecksumStep, metadata.Step},
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -2213,7 +2216,7 @@ func TestPublishNodes(t *testing.T) {
 			r := &CalicoManager{
 				calicoVersion: testVersion(t, "v3.30.0"), outputDir: t.TempDir(),
 				operator:    operator.Driver{Do: func() error { return nil }},
-				planOptions: plan.Options{Skip: map[string]bool{operator.Step: true}},
+				planOptions: plan.Options{Steps: plan.StepOptions{Skip: []string{operator.Step}}},
 			}
 			if diff := cmp.Diff([]string{operator.Step}, requires(r)); diff != "" {
 				t.Errorf("requires (-want +got):\n%s", diff)
@@ -2286,8 +2289,8 @@ func TestPublishRelease(t *testing.T) {
 		step string
 		done func(f *fakeRunner, outputDir string)
 	}{
-		{step: outputs.MetadataStep, done: func(_ *fakeRunner, dir string) {
-			_ = os.WriteFile(filepath.Join(dir, outputs.MetadataFileName), nil, 0o644)
+		{step: metadata.Step, done: func(_ *fakeRunner, dir string) {
+			_ = os.WriteFile(filepath.Join(dir, metadata.FileName), nil, 0o644)
 		}},
 		{step: outputs.ChecksumStep, done: func(_ *fakeRunner, dir string) {
 			_ = os.WriteFile(filepath.Join(dir, outputs.SumsFileName), nil, 0o644)
@@ -2306,7 +2309,7 @@ func TestPublishRelease(t *testing.T) {
 				repo:          github.Repo{Remote: "origin"},
 				githubRelease: true,
 				operator:      operator.Driver{Do: func() error { published = true; return nil }},
-				planOptions:   plan.Options{Skip: map[string]bool{tc.step: true}},
+				planOptions:   plan.Options{Steps: plan.StepOptions{Skip: []string{tc.step}}},
 			}
 			if done {
 				tc.done(f, r.outputDir)
@@ -2353,7 +2356,7 @@ func TestPublishRelease(t *testing.T) {
 					calicoVersion: testVersion(t, "v3.30.0"),
 					outputDir:     t.TempDir(),
 					operator:      operator.Driver{Do: func() error { published = true; return nil }, Done: tc.done},
-					planOptions:   plan.Options{Skip: map[string]bool{operator.Step: true}},
+					planOptions:   plan.Options{Steps: plan.StepOptions{Skip: []string{operator.Step}}},
 				}
 				err := r.PublishRelease()
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
@@ -2450,54 +2453,68 @@ func TestBuildMetadata(t *testing.T) {
 			resolveDigest: func(string) (string, bool, error) { return "", false, nil },
 		}
 	}
-	build := func(t *testing.T, r *CalicoManager) (outputs.Metadata, error) {
+	build := func(t *testing.T, r *CalicoManager, steps ...string) (metadata.Metadata, error) {
 		t.Helper()
-		dir := t.TempDir()
-		if err := r.BuildMetadata(dir); err != nil {
-			return outputs.Metadata{}, err
+		var buf bytes.Buffer
+		if err := r.metadata().Write(&buf, plan.StepOptions{Steps: steps}); err != nil {
+			return metadata.Metadata{}, err
 		}
-		b, err := os.ReadFile(filepath.Join(dir, "metadata.yaml"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var md outputs.Metadata
-		if err := yaml.Unmarshal(b, &md); err != nil {
+		var md metadata.Metadata
+		if err := yaml.Unmarshal(buf.Bytes(), &md); err != nil {
 			t.Fatal(err)
 		}
 		return md, nil
 	}
+	withEverySection := func(t *testing.T) *CalicoManager {
+		r := newManager(t)
+		record(t, r.recordsDir, images.PublishStep, nodeRef+"@"+nodeDigest)
+		r.isHashRelease, r.publishHashrelease = true, true
+		r.hashrelease.Name = "2026-10-05-v3-30-0"
+		r.helmCharts = true
+		r.helmRegistries = []string{"quay.io/calico/charts"}
+		if err := os.WriteFile(filepath.Join(r.outputDir, archives.ArchiveFileName(r.archive())), []byte("hello"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
 
-	t.Run("lists the files users download at the release's URL", func(t *testing.T) {
+	t.Run("lists each step's downloads at the release's URL", func(t *testing.T) {
 		for _, tc := range []struct {
 			name    string
 			set     func(*CalicoManager)
 			wantURL string
 		}{
-			{name: "github release", set: func(r *CalicoManager) { r.githubRelease = true }, wantURL: "https://github.com/projectcalico/calico/releases/download/v3.30.0/release.tgz"},
+			{name: "github release", set: func(r *CalicoManager) { r.githubRelease = true }, wantURL: "https://github.com/projectcalico/calico/releases/download/v3.30.0"},
 			{name: "hashrelease", set: func(r *CalicoManager) {
 				r.isHashRelease, r.publishHashrelease = true, true
 				r.hashrelease.Name = "2026-10-05-v3-30-0"
-			}, wantURL: hashreleaseserver.HashreleaseURL("2026-10-05-v3-30-0") + "/release.tgz"},
+			}, wantURL: hashreleaseserver.HashreleaseURL("2026-10-05-v3-30-0")},
 			{name: "skipped github release", set: func(*CalicoManager) {}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				r := newManager(t)
 				record(t, r.recordsDir, images.PublishStep, nodeRef+"@"+nodeDigest)
 				tc.set(r)
-				dir := t.TempDir()
-				for _, n := range []string{"release.tgz", outputs.SumsFileName} {
-					if err := os.WriteFile(filepath.Join(dir, n), []byte("hello"), 0o644); err != nil {
+				downloads := []string{
+					archives.ArchiveFileName(r.archive()),
+					archives.WindowsFileName("v3.30.0"),
+					binaries.CalicoctlComponent + "-linux-amd64",
+					manifests.OCPBundleFileName,
+					charts.FileName(r.chart().Names[0], r.chart().Version()),
+				}
+				for _, n := range append(slices.Clone(downloads), outputs.SumsFileName) {
+					if err := os.WriteFile(filepath.Join(r.outputDir, n), []byte("hello"), 0o644); err != nil {
 						t.Fatal(err)
 					}
 				}
-				if err := r.BuildMetadata(dir); err != nil {
+				if err := r.metadata().WriteFile(r.uploadDir()); err != nil {
 					t.Fatal(err)
 				}
-				b, err := os.ReadFile(filepath.Join(dir, outputs.MetadataFileName))
+				b, err := os.ReadFile(filepath.Join(r.outputDir, metadata.FileName))
 				if err != nil {
 					t.Fatal(err)
 				}
-				var md outputs.Metadata
+				var md metadata.Metadata
 				if err := yaml.Unmarshal(b, &md); err != nil {
 					t.Fatal(err)
 				}
@@ -2507,12 +2524,38 @@ func TestBuildMetadata(t *testing.T) {
 				}
 				var want []string
 				if tc.wantURL != "" {
-					want = []string{tc.wantURL}
+					for _, n := range slices.Sorted(slices.Values(downloads)) {
+						want = append(want, tc.wantURL+"/"+n)
+					}
 				}
 				if diff := cmp.Diff(want, got); diff != "" {
 					t.Errorf("artifact URLs (-want +got):\n%s", diff)
 				}
 			})
+		}
+	})
+
+	t.Run("the full file fails on a download no step describes", func(t *testing.T) {
+		r := withEverySection(t)
+		if err := os.WriteFile(filepath.Join(r.outputDir, "stray.tgz"), []byte("hello"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := build(t, r); err == nil || !strings.Contains(err.Error(), "stray.tgz") {
+			t.Errorf("err = %v, want it to name stray.tgz", err)
+		}
+	})
+
+	t.Run("a step prints only its own downloads", func(t *testing.T) {
+		r := withEverySection(t)
+		if err := os.WriteFile(filepath.Join(r.outputDir, manifests.OCPBundleFileName), []byte("hello"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		got, err := build(t, r, manifests.Step)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got.Artifacts) != 1 || got.Artifacts[0].Name != manifests.OCPBundleFileName {
+			t.Errorf("artifacts = %+v, want only %s", got.Artifacts, manifests.OCPBundleFileName)
 		}
 	})
 
@@ -2523,7 +2566,7 @@ func TestBuildMetadata(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := map[string]outputs.Component{
+		want := map[string]metadata.Component{
 			"node":                 {Version: "v3.30.0", Image: nodeRef, Digest: nodeDigest},
 			registry.OperatorImage: {Version: "v1.38.0", Image: opRef, Digest: opDigest},
 		}
@@ -2545,8 +2588,77 @@ func TestBuildMetadata(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := (outputs.Component{Version: "v3.30.0", Image: nodeRef}); got.Components["node"] != want {
+		if want := (metadata.Component{Version: "v3.30.0", Image: nodeRef}); got.Components["node"] != want {
 			t.Errorf("node = %+v, want %+v", got.Components["node"], want)
+		}
+	})
+
+	t.Run("a step prints only its own section", func(t *testing.T) {
+		r := newManager(t)
+		record(t, r.recordsDir, images.PublishStep, nodeRef+"@"+nodeDigest)
+		got, err := build(t, r, images.Step)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := metadata.Metadata{Version: "v3.30.0", Components: map[string]metadata.Component{
+			"node": {Version: "v3.30.0", Image: nodeRef, Digest: nodeDigest},
+		}}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("metadata (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("steps that share a key print it merged", func(t *testing.T) {
+		r := newManager(t)
+		record(t, r.recordsDir, images.PublishStep, nodeRef+"@"+nodeDigest)
+		got, err := build(t, r, operator.Step, images.Step, operator.Step)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff([]string{"node", registry.OperatorImage}, slices.Sorted(maps.Keys(got.Components))); diff != "" {
+			t.Errorf("components (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("the sections in any order make up the full file", func(t *testing.T) {
+		r := withEverySection(t)
+		var full bytes.Buffer
+		if err := r.metadata().Write(&full, plan.StepOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		doc := r.metadata()
+		steps := slices.Sorted(maps.Keys(doc.Sections))
+		slices.Reverse(steps)
+		for _, s := range steps {
+			if err := doc.Sections[s](); err != nil {
+				t.Fatal(err)
+			}
+		}
+		noop := func() error { return nil }
+		for s := range doc.Sections {
+			doc.Sections[s] = noop
+		}
+		var merged bytes.Buffer
+		if err := doc.Write(&merged, plan.StepOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff(full.String(), merged.String()); diff != "" {
+			t.Errorf("metadata (-full +merged):\n%s", diff)
+		}
+		for _, want := range []string{"components:", "charts:", "artifacts:"} {
+			if !strings.Contains(full.String(), want) {
+				t.Errorf("full file lacks %q, so the test covers less than every section:\n%s", want, full.String())
+			}
+		}
+	})
+
+	t.Run("the release fields set no step's key", func(t *testing.T) {
+		var m metadata.Metadata
+		if err := withEverySection(t).describeRelease(&m); err != nil {
+			t.Fatal(err)
+		}
+		if m.Components != nil || m.Charts != nil || m.Artifacts != nil {
+			t.Errorf("release fields set a step's key: %+v", m)
 		}
 	})
 }
@@ -2559,13 +2671,18 @@ func TestSourceMetadata(t *testing.T) {
 		f.on("git rev-parse HEAD", headSHA+"\n", nil)
 		return &CalicoManager{runner: f, repo: github.Repo{Owner: "projectcalico", Name: "calico"}, calicoVersion: testVersion(t, "v3.30.0"), gitRef: true}
 	}
+	source := func(r *CalicoManager) (metadata.Source, error) {
+		var m metadata.Metadata
+		err := r.describeRelease(&m)
+		return m.Source, err
+	}
 
 	t.Run("a release records its branch and tag", func(t *testing.T) {
-		got, err := newManager(t, "release-v3.30").sourceMetadata()
+		got, err := source(newManager(t, "release-v3.30"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := outputs.Source{Repository: "projectcalico/calico", Commit: headSHA, Branch: "release-v3.30", Tag: "v3.30.0"}
+		want := metadata.Source{Repository: "projectcalico/calico", Commit: headSHA, Branch: "release-v3.30", Tag: "v3.30.0"}
 		if got != want {
 			t.Errorf("source = %+v, want %+v", got, want)
 		}
@@ -2574,7 +2691,7 @@ func TestSourceMetadata(t *testing.T) {
 	t.Run("a hashrelease records no tag", func(t *testing.T) {
 		r := newManager(t, "master")
 		r.isHashRelease = true
-		got, err := r.sourceMetadata()
+		got, err := source(r)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2586,7 +2703,7 @@ func TestSourceMetadata(t *testing.T) {
 	t.Run("a release that pushes no tag records none", func(t *testing.T) {
 		r := newManager(t, "release-v3.30")
 		r.gitRef = false
-		got, err := r.sourceMetadata()
+		got, err := source(r)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2596,7 +2713,7 @@ func TestSourceMetadata(t *testing.T) {
 	})
 
 	t.Run("a detached HEAD records no branch", func(t *testing.T) {
-		got, err := newManager(t, "HEAD").sourceMetadata()
+		got, err := source(newManager(t, "HEAD"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2607,14 +2724,18 @@ func TestSourceMetadata(t *testing.T) {
 
 	t.Run("fails when git cannot resolve HEAD", func(t *testing.T) {
 		r := &CalicoManager{repo: github.Repo{Owner: "projectcalico", Name: "calico"}, runner: newFakeRunner().on("git rev-parse HEAD", "", fmt.Errorf("not a git repository"))}
-		if _, err := r.sourceMetadata(); err == nil || !strings.Contains(err.Error(), "not a git repository") {
+		if _, err := source(r); err == nil || !strings.Contains(err.Error(), "not a git repository") {
 			t.Errorf("err = %v, want it to contain %q", err, "not a git repository")
 		}
 	})
 }
 
 func TestChartsMetadata(t *testing.T) {
-	unpublished := outputs.Digests{Resolve: func(string) (string, bool, error) { return "", false, nil }}
+	chartsMetadata := func(r *CalicoManager) (*metadata.Charts, error) {
+		var m metadata.Metadata
+		err := r.chartsMetadata(&m, metadata.Digests{Resolve: func(string) (string, bool, error) { return "", false, nil }})
+		return m.Charts, err
+	}
 	newManager := func(t *testing.T) *CalicoManager {
 		return &CalicoManager{
 			recordsDir:     t.TempDir(),
@@ -2627,7 +2748,7 @@ func TestChartsMetadata(t *testing.T) {
 	}
 
 	t.Run("records each chart at the first registry", func(t *testing.T) {
-		got, err := newManager(t).chartsMetadata(unpublished)
+		got, err := chartsMetadata(newManager(t))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2651,7 +2772,7 @@ func TestChartsMetadata(t *testing.T) {
 	t.Run("leaves out the index when it is not built", func(t *testing.T) {
 		r := newManager(t)
 		r.helmIndex = false
-		got, err := r.chartsMetadata(unpublished)
+		got, err := chartsMetadata(r)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2664,7 +2785,7 @@ func TestChartsMetadata(t *testing.T) {
 		r := newManager(t)
 		r.isHashRelease = true
 		r.hashrelease = hashreleaseserver.Hashrelease{Name: "hr"}
-		got, err := r.chartsMetadata(unpublished)
+		got, err := chartsMetadata(r)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2676,7 +2797,7 @@ func TestChartsMetadata(t *testing.T) {
 	t.Run("records nothing when charts are off", func(t *testing.T) {
 		r := newManager(t)
 		r.helmCharts = false
-		got, err := r.chartsMetadata(unpublished)
+		got, err := chartsMetadata(r)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2688,7 +2809,7 @@ func TestChartsMetadata(t *testing.T) {
 	t.Run("fails with no registry to name the charts by", func(t *testing.T) {
 		r := newManager(t)
 		r.helmRegistries = nil
-		if _, err := r.chartsMetadata(unpublished); err == nil {
+		if _, err := chartsMetadata(r); err == nil {
 			t.Error("recorded charts with no registry")
 		}
 	})

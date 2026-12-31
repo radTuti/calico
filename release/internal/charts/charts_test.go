@@ -33,6 +33,7 @@ import (
 	"github.com/projectcalico/calico/release/internal/distribution"
 	"github.com/projectcalico/calico/release/internal/github"
 	"github.com/projectcalico/calico/release/internal/images"
+	"github.com/projectcalico/calico/release/internal/metadata"
 	"github.com/projectcalico/calico/release/internal/outputs"
 	"github.com/projectcalico/calico/release/internal/registry"
 	"github.com/projectcalico/calico/release/internal/yamledit"
@@ -1093,17 +1094,18 @@ func TestMetadata(t *testing.T) {
 		DownloadURL: "https://example.com/v3.30.0",
 		Index:       "https://example.com/charts",
 	}
-	unpublished := outputs.Digests{Resolve: func(string) (string, bool, error) { return "", false, nil }}
+	unpublished := metadata.Digests{Resolve: func(string) (string, bool, error) { return "", false, nil }}
 
 	t.Run("records each chart at the registry and download URL it was published to", func(t *testing.T) {
 		dir := recordsWith(t, "quay.io/calico/charts/tigera-operator:v3.30.0@"+digest)
-		got, err := Metadata(dir, c, at, outputs.Digests{Resolve: func(string) (string, bool, error) {
+		var m metadata.Metadata
+		if err := Metadata(&m, dir, c, at, metadata.Digests{Resolve: func(string) (string, bool, error) {
 			return "", false, errors.New("must not resolve")
-		}})
-		if err != nil {
+		}}); err != nil {
 			t.Fatal(err)
 		}
-		want := &outputs.Charts{Version: "v3.30.0", Index: "https://example.com/charts", Entries: map[string]outputs.Chart{
+		got := m.Charts
+		want := &metadata.Charts{Version: "v3.30.0", Index: "https://example.com/charts", Entries: map[string]metadata.Chart{
 			TigeraOperatorChart: {
 				Image:  "quay.io/calico/charts/tigera-operator:v3.30.0",
 				Digest: digest,
@@ -1118,10 +1120,11 @@ func TestMetadata(t *testing.T) {
 	t.Run("names the chart version in its suffix", func(t *testing.T) {
 		withSuffix := c
 		withSuffix.ChartVersion = "1"
-		got, err := Metadata(t.TempDir(), withSuffix, at, unpublished)
-		if err != nil {
+		var m metadata.Metadata
+		if err := Metadata(&m, t.TempDir(), withSuffix, at, unpublished); err != nil {
 			t.Fatal(err)
 		}
+		got := m.Charts
 		if got.Version != "v3.30.0-1" || got.Entries[TigeraOperatorChart].Image != "quay.io/calico/charts/tigera-operator:v3.30.0-1" {
 			t.Errorf("charts = %+v, want version v3.30.0-1", got)
 		}
@@ -1130,9 +1133,46 @@ func TestMetadata(t *testing.T) {
 	t.Run("fails on an unpublished chart when digests are required", func(t *testing.T) {
 		required := unpublished
 		required.Require = true
-		_, err := Metadata(t.TempDir(), c, at, required)
+		err := Metadata(&metadata.Metadata{}, t.TempDir(), c, at, required)
 		if err == nil || !strings.Contains(err.Error(), "chart tigera-operator") {
 			t.Errorf("err = %v, want it to name the chart", err)
+		}
+	})
+}
+
+func TestArchivesMetadata(t *testing.T) {
+	c := Chart{ProductVersion: "v3.30.0", Names: []string{TigeraOperatorChart, ProjectCalicoV1CRDsChart}}
+	urls := func(t *testing.T, dir string) []string {
+		var m metadata.Metadata
+		if err := ArchivesMetadata(&m, dir, c, "https://example.com/v3.30.0"); err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, a := range m.Artifacts {
+			out = append(out, a.URL)
+		}
+		return out
+	}
+
+	t.Run("adds each packaged chart and nothing else", func(t *testing.T) {
+		dir := t.TempDir()
+		for _, name := range []string{FileName(TigeraOperatorChart, "v3.30.0"), FileName(ProjectCalicoV1CRDsChart, "v3.30.0"), "other.tgz"} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte("hello"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		want := []string{
+			"https://example.com/v3.30.0/" + FileName(ProjectCalicoV1CRDsChart, "v3.30.0"),
+			"https://example.com/v3.30.0/" + FileName(TigeraOperatorChart, "v3.30.0"),
+		}
+		if diff := cmp.Diff(want, urls(t, dir)); diff != "" {
+			t.Errorf("artifact URLs (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("adds nothing when no chart was packaged", func(t *testing.T) {
+		if got := urls(t, t.TempDir()); len(got) != 0 {
+			t.Errorf("artifact URLs = %v, want none", got)
 		}
 	})
 }

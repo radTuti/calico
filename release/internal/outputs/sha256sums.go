@@ -33,11 +33,11 @@ const (
 	ChecksumStep = "checksums"
 )
 
-// ChecksumUpload requires the metadata step, so the sums cover the metadata.
-func ChecksumUpload(r command.CommandRunner, dir string, filters ...fsutil.FileFilter) distribution.Upload {
+// ChecksumUpload's requires name the steps writing files the sums must cover.
+func ChecksumUpload(r command.CommandRunner, dir string, requires []string, filters ...fsutil.FileFilter) distribution.Upload {
 	return distribution.Upload{
 		Handler:  distribution.Preparer{Kind: ChecksumStep, Action: func() error { return SHA256Sums(r, dir, filters...) }},
-		Requires: []string{MetadataStep},
+		Requires: requires,
 		Done:     func() error { return fsutil.FilePresent(filepath.Join(dir, SumsFileName)) },
 	}
 }

@@ -27,8 +27,10 @@ import (
 	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/distribution"
 	"github.com/projectcalico/calico/release/internal/docs"
+	"github.com/projectcalico/calico/release/internal/fsutil"
 	"github.com/projectcalico/calico/release/internal/github"
 	"github.com/projectcalico/calico/release/internal/images"
+	"github.com/projectcalico/calico/release/internal/metadata"
 	"github.com/projectcalico/calico/release/internal/outputs"
 	"github.com/projectcalico/calico/release/internal/registry"
 	"github.com/projectcalico/calico/release/internal/steps"
@@ -395,12 +397,12 @@ type Published struct {
 
 // Metadata is the charts' section of the release metadata. Each chart is
 // recorded at the registry in at.
-func Metadata(recordsDir string, c Chart, at Published, d outputs.Digests) (*outputs.Charts, error) {
+func Metadata(m *metadata.Metadata, recordsDir string, c Chart, at Published, d metadata.Digests) error {
 	src, err := DigestSource(recordsDir)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	out := &outputs.Charts{Version: c.Version(), Index: at.Index, Entries: map[string]outputs.Chart{}}
+	out := &metadata.Charts{Version: c.Version(), Index: at.Index, Entries: map[string]metadata.Chart{}}
 	var errs []error
 	for _, name := range c.Names {
 		u, err := url.JoinPath(at.DownloadURL, FileName(name, c.Version()))
@@ -414,7 +416,18 @@ func Metadata(recordsDir string, c Chart, at Published, d outputs.Digests) (*out
 			errs = append(errs, fmt.Errorf("chart %s: %w", name, err))
 			continue
 		}
-		out.Entries[name] = outputs.Chart{Image: ref, Digest: digest, URL: u}
+		out.Entries[name] = metadata.Chart{Image: ref, Digest: digest, URL: u}
 	}
-	return out, errors.Join(errs...)
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	m.Charts = out
+	return nil
+}
+
+// ArchivesMetadata adds the packaged charts in dir to m, served from baseURL.
+func ArchivesMetadata(m *metadata.Metadata, dir string, c Chart, baseURL string) error {
+	return m.AddArtifacts(dir, baseURL, fsutil.DirFiles, fsutil.Match(func(file string) bool {
+		return slices.ContainsFunc(c.Names, func(name string) bool { return file == FileName(name, c.Version()) })
+	}))
 }

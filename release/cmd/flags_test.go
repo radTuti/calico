@@ -24,9 +24,11 @@ import (
 
 	cli "github.com/urfave/cli/v3"
 
+	"github.com/projectcalico/calico/release/internal/archives"
 	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/defaults"
 	"github.com/projectcalico/calico/release/internal/github"
+	"github.com/projectcalico/calico/release/internal/outputs"
 )
 
 // runFlags builds a *cli.Command with the given flags and runs it with args.
@@ -474,5 +476,45 @@ func TestReleaseNotesFlag(t *testing.T) {
 			}
 			assertRun(t, flags, tc.args, tc.wantErr)
 		})
+	}
+}
+
+func TestStepFlags(t *testing.T) {
+	release, hashrelease := releaseCommand(&Config{}), hashreleaseCommand(&Config{})
+	for _, tc := range []struct {
+		parent     *cli.Command
+		cmd, valid string
+		invalid    string
+	}{
+		{release, "build", archives.Step, outputs.ChecksumStep},
+		{release, "publish", outputs.ChecksumStep, archives.Step},
+		{release, "metadata", archives.Step, outputs.ChecksumStep},
+		{hashrelease, "build", archives.Step, outputs.ChecksumStep},
+		{hashrelease, "publish", outputs.ChecksumStep, archives.Step},
+		{hashrelease, "metadata", archives.Step, outputs.ChecksumStep},
+	} {
+		cmd := tc.parent.Command(tc.cmd)
+		if cmd == nil {
+			t.Fatalf("%s has no %s command", tc.parent.Name, tc.cmd)
+		}
+		for _, name := range []string{stepFlagName, skipFlagName} {
+			t.Run(tc.parent.Name+" "+tc.cmd+" --"+name, func(t *testing.T) {
+				var found []*cli.StringSliceFlag
+				for _, f := range cmd.Flags {
+					if f.Names()[0] == name {
+						found = append(found, f.(*cli.StringSliceFlag))
+					}
+				}
+				if len(found) != 1 {
+					t.Fatalf("got %d --%s flags, want 1", len(found), name)
+				}
+				if err := found[0].Action(context.Background(), nil, []string{tc.valid}); err != nil {
+					t.Errorf("--%s %s: %v", name, tc.valid, err)
+				}
+				if err := found[0].Action(context.Background(), nil, []string{tc.invalid}); err == nil {
+					t.Errorf("--%s %s: got no error, want unknown step", name, tc.invalid)
+				}
+			})
+		}
 	}
 }

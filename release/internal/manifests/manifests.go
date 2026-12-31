@@ -24,6 +24,7 @@ import (
 	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/env"
 	"github.com/projectcalico/calico/release/internal/fsutil"
+	"github.com/projectcalico/calico/release/internal/metadata"
 	"github.com/projectcalico/calico/release/internal/registry"
 	"github.com/projectcalico/calico/release/internal/steps"
 )
@@ -89,6 +90,13 @@ func Archive(root string) archives.DirSource {
 
 func BundlePath(outputDir string) string {
 	return filepath.Join(outputDir, OCPBundleFileName)
+}
+
+// Metadata adds the OCP bundle to m, served from baseURL.
+func Metadata(m *metadata.Metadata, outputDir, baseURL string) error {
+	return m.AddArtifacts(outputDir, baseURL, fsutil.DirFiles, fsutil.Match(func(name string) bool {
+		return name == OCPBundleFileName
+	}))
 }
 
 type Manifests struct {

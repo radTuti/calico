@@ -28,9 +28,9 @@ import (
 )
 
 func TestChecksumUpload(t *testing.T) {
-	t.Run("requires the metadata the sums cover", func(t *testing.T) {
-		u := ChecksumUpload(nil, t.TempDir())
-		if diff := cmp.Diff([]string{MetadataStep}, u.Requires); diff != "" {
+	t.Run("requires the steps the caller names", func(t *testing.T) {
+		u := ChecksumUpload(nil, t.TempDir(), []string{"metadata"})
+		if diff := cmp.Diff([]string{"metadata"}, u.Requires); diff != "" {
 			t.Errorf("requires (-want +got):\n%s", diff)
 		}
 	})
@@ -40,7 +40,7 @@ func TestChecksumUpload(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, "a.tgz"), nil, 0o644); err != nil {
 			t.Fatal(err)
 		}
-		u := ChecksumUpload(&command.Recorder{}, dir, fsutil.DirFiles)
+		u := ChecksumUpload(&command.Recorder{}, dir, nil, fsutil.DirFiles)
 		if err := u.Done(); err == nil {
 			t.Fatal("done before the sums were written")
 		}
@@ -66,12 +66,12 @@ func TestSHA256Sums(t *testing.T) {
 
 	t.Run("writes the runner's output with names relative to dir", func(t *testing.T) {
 		dir := t.TempDir()
-		write(t, dir, "a.tgz", MetadataFileName)
+		write(t, dir, "a.tgz", "metadata.yaml")
 		rec := &command.Recorder{Reply: reply}
 		if err := SHA256Sums(rec, dir, fsutil.DirFiles); err != nil {
 			t.Fatalf("SHA256Sums: %v", err)
 		}
-		want := []command.Call{{Name: "sha256sum", Args: []string{"a.tgz", MetadataFileName}, Dir: dir}}
+		want := []command.Call{{Name: "sha256sum", Args: []string{"a.tgz", "metadata.yaml"}, Dir: dir}}
 		if diff := cmp.Diff(want, rec.Calls()); diff != "" {
 			t.Errorf("calls (-want +got):\n%s", diff)
 		}
@@ -86,7 +86,7 @@ func TestSHA256Sums(t *testing.T) {
 
 	t.Run("replaces an earlier sums file without checksumming it", func(t *testing.T) {
 		dir := t.TempDir()
-		write(t, dir, "a.tgz", MetadataFileName)
+		write(t, dir, "a.tgz", "metadata.yaml")
 		path := filepath.Join(dir, SumsFileName)
 		if err := os.WriteFile(path, []byte("stale"), 0o644); err != nil {
 			t.Fatal(err)

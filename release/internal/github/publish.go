@@ -29,6 +29,7 @@ import (
 	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/distribution"
 	"github.com/projectcalico/calico/release/internal/fsutil"
+	"github.com/projectcalico/calico/release/internal/metadata"
 	"github.com/projectcalico/calico/release/internal/outputs"
 	"github.com/projectcalico/calico/release/internal/steps"
 	"github.com/projectcalico/calico/release/internal/version"
@@ -98,7 +99,7 @@ func (l Link) String() string {
 func ReleaseUpload(o ReleaseOptions, requires ...string) distribution.Upload {
 	ver := o.Version.String()
 	if o.Source != "" {
-		requires = append(requires, outputs.ChecksumStep, outputs.MetadataStep)
+		requires = append(requires, outputs.ChecksumStep, metadata.Step)
 	}
 	requires = append(requires, branch.PushTagStep)
 	rel := Release{

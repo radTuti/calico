@@ -28,6 +28,7 @@ import (
 	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/env"
 	"github.com/projectcalico/calico/release/internal/imagescanner"
+	"github.com/projectcalico/calico/release/internal/metadata"
 	"github.com/projectcalico/calico/release/internal/outputs"
 	"github.com/projectcalico/calico/release/internal/registry"
 	"github.com/projectcalico/calico/release/internal/steps"
@@ -836,10 +837,15 @@ func DigestSource(recordsDir string) (registry.DigestSource, error) {
 }
 
 // Metadata is the images' section of the release metadata.
-func Metadata(recordsDir string, components map[string]registry.Component, d outputs.Digests) (map[string]outputs.Component, error) {
+func Metadata(m *metadata.Metadata, recordsDir string, components map[string]registry.Component, d metadata.Digests) error {
 	src, err := DigestSource(recordsDir)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return outputs.DescribeComponents(src, components, d)
+	comps, err := metadata.DescribeComponents(src, components, d)
+	if err != nil {
+		return err
+	}
+	m.AddComponents(comps)
+	return nil
 }

@@ -55,7 +55,29 @@ type Options struct {
 	Preview bool
 	// Local skips Done after Do: a dry-run publish leaves nothing to check.
 	Local bool
-	Skip  map[string]bool
+	// Steps never turns off a node that only checks.
+	Steps StepOptions
+}
+
+// StepOptions picks the steps a command acts on: only Steps, or every step but
+// Skip.
+type StepOptions struct {
+	Steps []string
+	Skip  []string
+}
+
+func (o StepOptions) Validate() error {
+	if len(o.Steps) > 0 && len(o.Skip) > 0 {
+		return errors.New("choose steps or skip, not both")
+	}
+	return nil
+}
+
+func (o StepOptions) On(name string) bool {
+	if len(o.Steps) > 0 {
+		return slices.Contains(o.Steps, name)
+	}
+	return !slices.Contains(o.Skip, name)
 }
 
 type Plan struct {
@@ -81,7 +103,10 @@ func New(opts Options, nodes ...Node) (*Plan, error) {
 			errs = append(errs, fmt.Errorf("node %q has nothing to do", n.Name))
 		}
 		named[n.Name] = n
-		on[n.Name] = (n.When == nil || n.When()) && !opts.Skip[n.Name]
+		on[n.Name] = (n.When == nil || n.When()) && (n.Do == nil || opts.Steps.On(n.Name))
+	}
+	if err := opts.Steps.Validate(); err != nil {
+		errs = append(errs, err)
 	}
 	if err := errors.Join(errs...); err != nil {
 		return nil, fmt.Errorf("cannot assemble plan: %w", err)

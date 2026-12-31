@@ -33,6 +33,7 @@ import (
 
 	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/imagescanner"
+	"github.com/projectcalico/calico/release/internal/metadata"
 	"github.com/projectcalico/calico/release/internal/outputs"
 	"github.com/projectcalico/calico/release/internal/registry"
 	"github.com/projectcalico/calico/release/internal/steps"
@@ -1507,7 +1508,7 @@ func TestRecord(t *testing.T) {
 func TestMetadata(t *testing.T) {
 	digest := "sha256:" + strings.Repeat("a", 64)
 	node := registry.Component{Registry: "quay.io/calico", Image: "node", Version: "v3.30.0"}
-	mustNotResolve := outputs.Digests{Resolve: func(string) (string, bool, error) {
+	mustNotResolve := metadata.Digests{Resolve: func(string) (string, bool, error) {
 		return "", false, errors.New("must not resolve")
 	}}
 
@@ -1521,11 +1522,12 @@ func TestMetadata(t *testing.T) {
 			if err := w.Add("quay.io/calico/node:v3.30.0@" + digest); err != nil {
 				t.Fatal(err)
 			}
-			got, err := Metadata(dir, map[string]registry.Component{"node": node}, mustNotResolve)
-			if err != nil {
+			var m metadata.Metadata
+			if err := Metadata(&m, dir, map[string]registry.Component{"node": node}, mustNotResolve); err != nil {
 				t.Fatal(err)
 			}
-			want := outputs.Component{Version: "v3.30.0", Image: "quay.io/calico/node:v3.30.0", Digest: digest}
+			got := m.Components
+			want := metadata.Component{Version: "v3.30.0", Image: "quay.io/calico/node:v3.30.0", Digest: digest}
 			if got["node"] != want {
 				t.Errorf("node = %+v, want %+v", got["node"], want)
 			}
@@ -1533,7 +1535,7 @@ func TestMetadata(t *testing.T) {
 	}
 
 	t.Run("fails with no records dir", func(t *testing.T) {
-		if _, err := Metadata("", map[string]registry.Component{"node": node}, mustNotResolve); err == nil {
+		if err := Metadata(&metadata.Metadata{}, "", map[string]registry.Component{"node": node}, mustNotResolve); err == nil {
 			t.Error("described images with no records dir")
 		}
 	})

@@ -24,6 +24,7 @@ import (
 
 	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/env"
+	"github.com/projectcalico/calico/release/internal/metadata"
 	"github.com/projectcalico/calico/release/internal/registry"
 )
 
@@ -477,6 +478,38 @@ func TestVersions(t *testing.T) {
 		writeManifest(t, root, "ocp/02-tigera-operator.yaml", "quay.io/other/image:v1.0.0")
 		if _, _, err := Versions(root); err == nil {
 			t.Error("want an error")
+		}
+	})
+}
+
+func TestMetadata(t *testing.T) {
+	artifactNames := func(t *testing.T, fill func(*metadata.Metadata) error) []string {
+		t.Helper()
+		var m metadata.Metadata
+		if err := fill(&m); err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, a := range m.Artifacts {
+			names = append(names, a.Name)
+		}
+		return names
+	}
+	writeFiles := func(t *testing.T, dir string, names ...string) {
+		t.Helper()
+		for _, n := range names {
+			if err := os.WriteFile(filepath.Join(dir, n), []byte(n), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	dir := t.TempDir()
+	writeFiles(t, dir, OCPBundleFileName, "calico-v3.30.0.tgz")
+
+	t.Run("adds only the OCP bundle", func(t *testing.T) {
+		got := artifactNames(t, func(m *metadata.Metadata) error { return Metadata(m, dir, "https://example.com") })
+		if want := []string{OCPBundleFileName}; !slices.Equal(got, want) {
+			t.Errorf("artifacts = %v, want %v", got, want)
 		}
 	})
 }

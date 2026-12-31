@@ -30,6 +30,7 @@ import (
 	"github.com/projectcalico/calico/release/internal/branch"
 	"github.com/projectcalico/calico/release/internal/distribution"
 	"github.com/projectcalico/calico/release/internal/fsutil"
+	"github.com/projectcalico/calico/release/internal/metadata"
 	"github.com/projectcalico/calico/release/internal/outputs"
 	"github.com/projectcalico/calico/release/internal/version"
 )
@@ -106,7 +107,7 @@ func TestReleaseUpload(t *testing.T) {
 
 	t.Run("waits for the required steps", func(t *testing.T) {
 		u := ReleaseUpload(opts)
-		if diff := cmp.Diff([]string{outputs.ChecksumStep, outputs.MetadataStep, branch.PushTagStep}, u.Requires); diff != "" {
+		if diff := cmp.Diff([]string{outputs.ChecksumStep, metadata.Step, branch.PushTagStep}, u.Requires); diff != "" {
 			t.Errorf("Requires (-want +got):\n%s", diff)
 		}
 		if u.Name != ReleaseStep || u.Source != opts.Source {
@@ -123,7 +124,7 @@ func TestReleaseUpload(t *testing.T) {
 	})
 
 	t.Run("also waits for the steps the caller names", func(t *testing.T) {
-		want := []string{"extra", outputs.ChecksumStep, outputs.MetadataStep, branch.PushTagStep}
+		want := []string{"extra", outputs.ChecksumStep, metadata.Step, branch.PushTagStep}
 		if diff := cmp.Diff(want, ReleaseUpload(opts, "extra").Requires); diff != "" {
 			t.Errorf("Requires (-want +got):\n%s", diff)
 		}
@@ -167,25 +168,25 @@ func TestReleasePublish(t *testing.T) {
 
 	t.Run("attaches every top-level file", func(t *testing.T) {
 		useAssetsFilter(t, fsutil.DirFiles)
-		f := publish(t, "v3.30.0", write(t, "release.tgz", outputs.MetadataFileName, outputs.SumsFileName))
+		f := publish(t, "v3.30.0", write(t, "release.tgz", metadata.FileName, outputs.SumsFileName))
 		slices.Sort(f.uploaded)
-		if diff := cmp.Diff([]string{outputs.SumsFileName, outputs.MetadataFileName, "release.tgz"}, f.uploaded); diff != "" {
+		if diff := cmp.Diff([]string{outputs.SumsFileName, metadata.FileName, "release.tgz"}, f.uploaded); diff != "" {
 			t.Errorf("uploaded (-want +got):\n%s", diff)
 		}
 	})
 
 	notes := ReleaseNotes{Link: Link{Text: "on GitHub", URL: "https://example.test/notes.md"}}
-	only := []fsutil.FileFilter{fsutil.DirFiles, fsutil.Include(outputs.MetadataFileName, outputs.SumsFileName)}
+	only := []fsutil.FileFilter{fsutil.DirFiles, fsutil.Include(metadata.FileName, outputs.SumsFileName)}
 
 	t.Run("attaches only what the filter picks", func(t *testing.T) {
 		useAssetsFilter(t, only...)
 		f := &fakeReleases{listed: []*github.RepositoryRelease{{TagName: github.String("v3.29.0")}}}
 		d := Release{releases: testReleases(t, f), Tag: "v3.30.0", Notes: notes}
-		if err := d.Publish(context.Background(), write(t, "release.tgz", outputs.MetadataFileName, outputs.SumsFileName)); err != nil {
+		if err := d.Publish(context.Background(), write(t, "release.tgz", metadata.FileName, outputs.SumsFileName)); err != nil {
 			t.Fatalf("Publish: %v", err)
 		}
 		slices.Sort(f.uploaded)
-		if diff := cmp.Diff([]string{outputs.SumsFileName, outputs.MetadataFileName}, f.uploaded); diff != "" {
+		if diff := cmp.Diff([]string{outputs.SumsFileName, metadata.FileName}, f.uploaded); diff != "" {
 			t.Errorf("uploaded (-want +got):\n%s", diff)
 		}
 	})
@@ -194,7 +195,7 @@ func TestReleasePublish(t *testing.T) {
 		useAssetsFilter(t, only...)
 		f := &fakeReleases{}
 		d := Release{releases: testReleases(t, f), Tag: "v3.30.0", Notes: notes}
-		if err := d.Publish(context.Background(), write(t, "release.tgz", outputs.MetadataFileName)); err == nil {
+		if err := d.Publish(context.Background(), write(t, "release.tgz", metadata.FileName)); err == nil {
 			t.Error("Publish with the sums file missing succeeded")
 		}
 		if f.created != nil {

@@ -23,6 +23,7 @@ import (
 
 	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/fsutil"
+	"github.com/projectcalico/calico/release/internal/metadata"
 	"github.com/projectcalico/calico/release/internal/outputs"
 	"github.com/projectcalico/calico/release/internal/steps"
 )
@@ -81,6 +82,21 @@ func ArchiveFileName(a Archive) string {
 
 func Path(a Archive) string {
 	return filepath.Join(a.OutputDir, ArchiveFileName(a))
+}
+
+// Metadata adds the release tarball to m, served from baseURL.
+func Metadata(m *metadata.Metadata, a Archive, baseURL string) error {
+	return m.AddArtifacts(a.OutputDir, baseURL, fsutil.DirFiles, fsutil.Match(func(name string) bool {
+		return name == ArchiveFileName(a)
+	}))
+}
+
+// WindowsMetadata adds the Windows archive and its install script to m, served
+// from baseURL.
+func WindowsMetadata(m *metadata.Metadata, a Archive, baseURL string) error {
+	return m.AddArtifacts(a.OutputDir, baseURL, fsutil.DirFiles, fsutil.Match(func(name string) bool {
+		return name == WindowsFileName(a.Version) || name == windowsScript
+	}))
 }
 
 var validate = func(a Archive) error {

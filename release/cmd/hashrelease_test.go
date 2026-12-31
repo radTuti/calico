@@ -177,6 +177,8 @@ func TestBuildingCharts(t *testing.T) {
 		{name: "off by flag", args: []string{"--no-helm-charts"}},
 		{name: "off when its step is skipped", args: []string{"--skip", "charts"}},
 		{name: "on when another step is skipped", args: []string{"--skip", "images"}, want: true},
+		{name: "on when its step is chosen", args: []string{"--step", "charts"}, want: true},
+		{name: "off when another step is chosen", args: []string{"--step", "images"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var got bool
@@ -184,6 +186,7 @@ func TestBuildingCharts(t *testing.T) {
 				Flags: []cli.Flag{
 					&cli.BoolWithInverseFlag{Name: helmChartsFlagName, Value: true},
 					&cli.StringSliceFlag{Name: skipFlagName},
+					&cli.StringSliceFlag{Name: stepFlagName},
 				},
 				Action: func(_ context.Context, c *cli.Command) error {
 					got = buildingCharts(c)
@@ -210,6 +213,8 @@ func TestPublishingHashrelease(t *testing.T) {
 		{name: "off by flag", args: []string{"--no-publish-to-hashrelease-server"}},
 		{name: "off when its step is skipped", args: []string{"--skip", "hashrelease"}},
 		{name: "on when another step is skipped", args: []string{"--skip", "images"}, want: true},
+		{name: "on when its step is chosen", args: []string{"--step", "hashrelease"}, want: true},
+		{name: "off when another step is chosen", args: []string{"--step", "images"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var got bool
@@ -217,6 +222,7 @@ func TestPublishingHashrelease(t *testing.T) {
 				Flags: []cli.Flag{
 					&cli.BoolWithInverseFlag{Name: publishHashreleaseFlag.Name, Value: true},
 					&cli.StringSliceFlag{Name: skipFlagName},
+					&cli.StringSliceFlag{Name: stepFlagName},
 				},
 				Action: func(_ context.Context, c *cli.Command) error {
 					got = publishingHashrelease(c)

@@ -133,7 +133,7 @@ var releaseSubCommands = func(cfg *Config) []*cli.Command {
 					calico.WithPlanOptions(plan.Options{
 						Preview: c.Bool(planFlag.Name),
 						Local:   c.Bool(localFlag.Name),
-						Skip:    skipSet(c.StringSlice(skipFlagName)),
+						Steps:   stepOptions(c),
 					}),
 				}
 				if reg := c.StringSlice(registryFlag.Name); len(reg) > 0 {
@@ -176,12 +176,12 @@ var releaseSubCommands = func(cfg *Config) []*cli.Command {
 }
 
 func releaseMetadataCommand(cfg *Config) *cli.Command {
-	return metadataCommand("Print the metadata of a pre-built release", releasePublishFlags(), func(c *cli.Command, steps calico.Option) (metadataPrinter, error) {
+	return metadataCommand("Print the metadata of a pre-built release", releasePublishFlags(), func(c *cli.Command) (metadataPrinter, error) {
 		opts, err := releasePublishOptions(cfg, c)
 		if err != nil {
 			return nil, err
 		}
-		return calico.NewManager(append(opts, steps)...)
+		return calico.NewManager(opts...)
 	})
 }
 
@@ -269,7 +269,7 @@ func releasePublishOptions(cfg *Config, c *cli.Command) ([]calico.Option, error)
 		calico.WithPlanOptions(plan.Options{
 			Preview: c.Bool(planFlag.Name),
 			Local:   c.Bool(localFlag.Name),
-			Skip:    skipSet(c.StringSlice(skipFlagName)),
+			Steps:   stepOptions(c),
 		}),
 	}
 	if reg := c.StringSlice(registryFlag.Name); len(reg) > 0 {
@@ -305,6 +305,7 @@ func releaseBuildFlags() []cli.Flag {
 		validationFlag,
 		localFlag,
 		planFlag,
+		stepFlag(calico.BuildSteps()),
 		skipFlag(calico.BuildSteps()))
 	return f
 }
@@ -353,6 +354,7 @@ func releasePublishFlags() []cli.Flag {
 		validationFlag,
 		localFlag,
 		planFlag,
+		stepFlag(calico.PublishSteps()),
 		skipFlag(calico.PublishSteps()),
 	)
 	return f

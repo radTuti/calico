@@ -15,11 +15,11 @@
 package calico
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/projectcalico/calico/release/internal/charts"
 	"github.com/projectcalico/calico/release/internal/images"
 	"github.com/projectcalico/calico/release/internal/operator"
 	"github.com/projectcalico/calico/release/internal/plan"
@@ -80,10 +80,10 @@ func TestNewManager(t *testing.T) {
 		}
 	})
 
-	skip := map[string]bool{operator.Step: true, images.Step: true}
+	skip := []string{operator.Step, images.Step}
 	m, err := NewManager(append(requiredOpts(),
 		WithOperator(operator.Driver{Do: func() error { return nil }}),
-		WithPlanOptions(plan.Options{Skip: skip}),
+		WithPlanOptions(plan.Options{Steps: plan.StepOptions{Skip: skip}}),
 	)...)
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
@@ -97,172 +97,29 @@ func TestNewManager(t *testing.T) {
 		if m.images {
 			t.Error("images are still on")
 		}
-		if m.planOptions.Skip[images.Step] {
+		if !m.planOptions.Steps.On(images.Step) {
 			t.Error("images step is still skipped")
 		}
 	})
 	t.Run("the caller's skip list is unchanged", func(t *testing.T) {
-		want := map[string]bool{operator.Step: true, images.Step: true}
-		if diff := cmp.Diff(want, skip); diff != "" {
+		if diff := cmp.Diff([]string{operator.Step, images.Step}, skip); diff != "" {
 			t.Errorf("skip list (-want +got):\n%s", diff)
 		}
 	})
-}
-
-// TestCanBuildValidation covers the cross-flag invariants enforced at the
-// manager layer. The test exercises the two non-trivial cases this PR
-// introduces: image-registries required when images/archive-images are on,
-// and ocp-bundle requires manifests on the hashrelease path.
-func TestCanBuildValidation(t *testing.T) {
-	cases := []struct {
-		name      string
-		opts      []Option
-		wantErr   string // substring match; empty means "the asserted invariants do not fire"
-		expectErr bool   // true if canBuildValidation must return non-nil
-	}{
-		{
-			name: "happy path",
-			opts: append(requiredOpts(),
-				WithVersion("v3.99.0"),
-				WithOperatorVersion("v9.99.0"),
-				WithImageRegistries([]string{"example.com/calico"}),
-			),
-		},
-		{
-			name: "missing calico version",
-			opts: append(requiredOpts(),
-				WithOperatorVersion("v9.99.0"),
-				WithImageRegistries([]string{"example.com/calico"}),
-			),
-			wantErr:   "no calico version specified",
-			expectErr: true,
-		},
-		{
-			name: "missing operator version",
-			opts: append(requiredOpts(),
-				WithVersion("v3.99.0"),
-				WithImageRegistries([]string{"example.com/calico"}),
-			),
-			wantErr:   "no operator version specified",
-			expectErr: true,
-		},
-		{
-			name: "images on with no registries errors",
-			opts: append(requiredOpts(),
-				WithVersion("v3.99.0"),
-				WithOperatorVersion("v9.99.0"),
-				WithImageRegistries(nil),
-			),
-			wantErr:   "no image registries specified",
-			expectErr: true,
-		},
-		{
-			name: "images off + archive off skips registry check",
-			opts: append(requiredOpts(),
-				WithVersion("v3.99.0"),
-				WithOperatorVersion("v9.99.0"),
-				WithImageRegistries(nil),
-				WithImages(false),
-				WithArchiveImages(false),
-			),
-		},
-		{
-			name: "archive on with images off still requires registries",
-			opts: append(requiredOpts(),
-				WithVersion("v3.99.0"),
-				WithOperatorVersion("v9.99.0"),
-				WithImageRegistries(nil),
-				WithImages(false),
-			),
-			wantErr:   "no image registries specified",
-			expectErr: true,
-		},
-		{
-			name: "hashrelease ocp-bundle requires manifests",
-			opts: append(requiredOpts(),
-				IsHashRelease(),
-				WithVersion("v3.99.0"),
-				WithOperatorVersion("v9.99.0"),
-				WithImageRegistries([]string{"example.com/calico"}),
-				WithManifests(false),
-			),
-			wantErr:   "cannot build OCP bundle without manifests",
-			expectErr: true,
-		},
-		{
-			name: "hashrelease manifests off + ocp-bundle off passes the cross-flag check",
-			opts: append(requiredOpts(),
-				IsHashRelease(),
-				WithVersion("v3.99.0"),
-				WithOperatorVersion("v9.99.0"),
-				WithImageRegistries([]string{"example.com/calico"}),
-				WithManifests(false),
-				WithOCPBundle(false),
-			),
-			// PreHashreleaseValidate runs after canBuildValidation's gates
-			// and may error on its own preconditions; we only assert that
-			// the manifests/ocp-bundle gate above doesn't fire here.
-		},
-		{
-			name: "non-hashrelease build with manifests off is allowed by canBuildValidation",
-			opts: append(requiredOpts(),
-				WithVersion("v3.99.0"),
-				WithOperatorVersion("v9.99.0"),
-				WithImageRegistries([]string{"example.com/calico"}),
-				WithManifests(false),
-			),
-		},
-	}
-	// Substrings owned by canBuildValidation. Errors from downstream
-	// validators (PreHashreleaseValidate / PreReleaseValidate) may surface
-	// when no real repo is wired up; filter on the substrings we care about.
-	guarded := []string{
-		"no calico version specified",
-		"no operator version specified",
-		"no image registries specified",
-		"cannot build OCP bundle without manifests",
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			m, err := NewManager(tc.opts...)
-			if err != nil {
-				t.Fatalf("NewManager: %v", err)
-			}
-			err = m.canBuildValidation()
-			if tc.expectErr {
-				if err == nil {
-					t.Fatalf("expected error containing %q, got nil", tc.wantErr)
-				}
-				if !strings.Contains(err.Error(), tc.wantErr) {
-					t.Fatalf("expected error containing %q, got %q", tc.wantErr, err.Error())
-				}
-				return
-			}
-			// Not expecting a guarded-invariant failure. Allow downstream
-			// validator errors to bubble up but fail if any guarded
-			// substring shows up.
-			if err == nil {
-				return
-			}
-			for _, sub := range guarded {
-				if strings.Contains(err.Error(), sub) {
-					t.Fatalf("unexpected guarded-invariant error: %v", err)
-				}
-			}
-		})
-	}
-}
-
-func TestIsHashRelease(t *testing.T) {
-	t.Run("defaults to a hashrelease's steps", func(t *testing.T) {
-		m := &CalicoManager{gitRef: true, githubRelease: true}
-		if err := IsHashRelease()(m); err != nil {
-			t.Fatalf("IsHashRelease: %v", err)
+	t.Run("leaving images out of the steps turns them off but keeps their step", func(t *testing.T) {
+		steps := []string{charts.Step}
+		m, err := NewManager(append(requiredOpts(), WithPlanOptions(plan.Options{Steps: plan.StepOptions{Steps: steps}}))...)
+		if err != nil {
+			t.Fatalf("NewManager: %v", err)
 		}
-		want := map[string]bool{"isHashRelease": true, "gitRef": false, "githubRelease": false, "releaseNotes": true}
-		got := map[string]bool{"isHashRelease": m.isHashRelease, "gitRef": m.gitRef, "githubRelease": m.githubRelease, "releaseNotes": m.releaseNotes}
-		if diff := cmp.Diff(want, got); diff != "" {
-			t.Errorf("steps (-want +got):\n%s", diff)
+		if m.images {
+			t.Error("images are still on")
+		}
+		if !m.planOptions.Steps.On(images.Step) || !m.planOptions.Steps.On(charts.Step) {
+			t.Errorf("steps = %v, want charts and images on", m.planOptions.Steps)
+		}
+		if diff := cmp.Diff([]string{charts.Step}, steps); diff != "" {
+			t.Errorf("caller's steps (-want +got):\n%s", diff)
 		}
 	})
 }

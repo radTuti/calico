@@ -23,6 +23,7 @@ import (
 	"strings"
 
 	"github.com/projectcalico/calico/release/internal/command"
+	"github.com/projectcalico/calico/release/internal/metadata"
 	"github.com/projectcalico/calico/release/internal/outputs"
 	"github.com/projectcalico/calico/release/internal/registry"
 	"github.com/projectcalico/calico/release/internal/steps"
@@ -326,15 +327,16 @@ func DigestSource(recordsDir string) (registry.DigestSource, error) {
 }
 
 // Metadata is the operator's section of the release metadata.
-func Metadata(recordsDir string, c registry.Component, d outputs.Digests) (outputs.Component, error) {
+func Metadata(m *metadata.Metadata, recordsDir, name string, c registry.Component, d metadata.Digests) error {
 	src, err := DigestSource(recordsDir)
 	if err != nil {
-		return outputs.Component{}, err
+		return err
 	}
 	ref := c.String()
 	digest, err := d.Of(src, ref)
 	if err != nil {
-		return outputs.Component{}, err
+		return err
 	}
-	return outputs.Component{Version: c.Version, Image: ref, Digest: digest}, nil
+	m.AddComponents(map[string]metadata.Component{name: {Version: c.Version, Image: ref, Digest: digest}})
+	return nil
 }

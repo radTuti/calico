@@ -29,6 +29,7 @@ import (
 	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/env"
 	"github.com/projectcalico/calico/release/internal/fsutil"
+	"github.com/projectcalico/calico/release/internal/metadata"
 	"github.com/projectcalico/calico/release/internal/outputs"
 )
 
@@ -706,4 +707,37 @@ func TestArchivedIsTheOSSArchiveLayout(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestMetadata(t *testing.T) {
+	artifactNames := func(t *testing.T, fill func(*metadata.Metadata) error) []string {
+		t.Helper()
+		var m metadata.Metadata
+		if err := fill(&m); err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, a := range m.Artifacts {
+			names = append(names, a.Name)
+		}
+		return names
+	}
+	writeFiles := func(t *testing.T, dir string, names ...string) {
+		t.Helper()
+		for _, n := range names {
+			if err := os.WriteFile(filepath.Join(dir, n), []byte(n), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	dir := t.TempDir()
+	writeFiles(t, dir, CalicoctlComponent+"-linux-amd64", CalicoctlComponent+"-windows-amd64.exe", FelixComponent+"-amd64", "ocp.tgz")
+
+	t.Run("adds only the binaries Release collects into the dir", func(t *testing.T) {
+		got := artifactNames(t, func(m *metadata.Metadata) error { return Metadata(m, dir, "https://example.com") })
+		want := []string{CalicoctlComponent + "-linux-amd64", CalicoctlComponent + "-windows-amd64.exe"}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("artifacts (-want +got):\n%s", diff)
+		}
+	})
 }

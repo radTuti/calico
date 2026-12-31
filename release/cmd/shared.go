@@ -222,24 +222,28 @@ func recordsDir(cfg *Config, c *cli.Command, pin pinned, version string) (string
 }
 
 type metadataPrinter interface {
-	Metadata() error
+	Metadata(plan.StepOptions) error
 }
 
 // metadataCommand takes the publish flags, so it prints what publish writes.
-// Only the manager can check its --skip names.
-func metadataCommand(usage string, publish []cli.Flag, manager func(*cli.Command, calico.Option) (metadataPrinter, error)) *cli.Command {
-	flags := slices.DeleteFunc(publish, func(f cli.Flag) bool { return slices.Contains(f.Names(), skipFlagName) })
+func metadataCommand(usage string, publish []cli.Flag, manager func(*cli.Command) (metadataPrinter, error)) *cli.Command {
+	flags := slices.DeleteFunc(publish, func(f cli.Flag) bool {
+		return slices.Contains(f.Names(), skipFlagName) || slices.Contains(f.Names(), stepFlagName)
+	})
 	return &cli.Command{
 		Name:  "metadata",
 		Usage: usage,
-		Flags: append(flags, stepFlag, skipFlag(nil)),
+		Flags: append(flags, stepFlag(calico.MetadataSteps()), skipFlag(calico.MetadataSteps())),
 		Action: withLogging(func(_ context.Context, c *cli.Command) error {
-			steps := calico.WithStepOptions(plan.StepOptions{Steps: c.StringSlice(stepFlag.Name), Skip: c.StringSlice(skipFlagName)})
-			m, err := manager(c, steps)
+			m, err := manager(c)
 			if err != nil {
 				return err
 			}
-			return m.Metadata()
+			return m.Metadata(stepOptions(c))
 		}),
 	}
+}
+
+func stepOptions(c *cli.Command) plan.StepOptions {
+	return plan.StepOptions{Steps: c.StringSlice(stepFlagName), Skip: c.StringSlice(skipFlagName)}
 }

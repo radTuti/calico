@@ -174,7 +174,7 @@ var hashreleaseBuildAction = func(cfg *Config) func(_ context.Context, c *cli.Co
 			calico.WithPlanOptions(plan.Options{
 				Preview: c.Bool(planFlag.Name),
 				Local:   c.Bool(localFlag.Name),
-				Skip:    skipSet(c.StringSlice(skipFlagName)),
+				Steps:   stepOptions(c),
 			}),
 		}
 		if len(productRegistriesFromFlag) > 0 {
@@ -302,7 +302,7 @@ func hashreleasePublishOptions(cfg *Config, c *cli.Command, pin *pinnedversion.P
 		calico.WithPlanOptions(plan.Options{
 			Preview: c.Bool(planFlag.Name),
 			Local:   c.Bool(localFlag.Name),
-			Skip:    skipSet(c.StringSlice(skipFlagName)),
+			Steps:   stepOptions(c),
 		}),
 	}
 	if reg := c.StringSlice(registryFlag.Name); len(reg) > 0 {
@@ -322,7 +322,7 @@ func hashreleasePublishOptions(cfg *Config, c *cli.Command, pin *pinnedversion.P
 }
 
 func hashreleaseMetadataCommand(cfg *Config) *cli.Command {
-	return metadataCommand("Print the metadata of a pre-built hashrelease", hashreleasePublishFlags(), func(c *cli.Command, steps calico.Option) (metadataPrinter, error) {
+	return metadataCommand("Print the metadata of a pre-built hashrelease", hashreleasePublishFlags(), func(c *cli.Command) (metadataPrinter, error) {
 		pin, err := pinForPublish(cfg, c)
 		if err != nil {
 			return nil, err
@@ -331,7 +331,7 @@ func hashreleaseMetadataCommand(cfg *Config) *cli.Command {
 		if err != nil {
 			return nil, err
 		}
-		return calico.NewManager(append(hashreleasePublishOptions(cfg, c, pin, hashrel), steps)...)
+		return calico.NewManager(hashreleasePublishOptions(cfg, c, pin, hashrel)...)
 	})
 }
 
@@ -347,6 +347,7 @@ var hashreleaseBuildFlags = func() []cli.Flag {
 		validationFlag,
 		localFlag,
 		planFlag,
+		stepFlag(calico.HashreleaseBuildSteps()),
 		skipFlag(calico.HashreleaseBuildSteps()))
 	return f
 }
@@ -397,6 +398,7 @@ var hashreleasePublishFlags = func() []cli.Flag {
 		validationFlag,
 		localFlag,
 		planFlag,
+		stepFlag(calico.HashreleasePublishSteps()),
 		skipFlag(calico.HashreleasePublishSteps()),
 	)
 	f = append(f, operatorPublishCommandFlags...)
@@ -433,11 +435,11 @@ var validateHashreleasePublishFlags = func(c *cli.Command) error {
 }
 
 func buildingCharts(c *cli.Command) bool {
-	return c.Bool(helmChartsFlagName) && !slices.Contains(c.StringSlice(skipFlagName), charts.Step)
+	return c.Bool(helmChartsFlagName) && stepOptions(c).On(charts.Step)
 }
 
 func publishingHashrelease(c *cli.Command) bool {
-	return c.Bool(publishHashreleaseFlag.Name) && !slices.Contains(c.StringSlice(skipFlagName), distribution.HashreleasePublishStep)
+	return c.Bool(publishHashreleaseFlag.Name) && stepOptions(c).On(distribution.HashreleasePublishStep)
 }
 
 // ciJobURL returns the URL to the CI job if the command is running on CI. An

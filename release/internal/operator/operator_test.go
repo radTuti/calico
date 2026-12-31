@@ -30,6 +30,7 @@ import (
 	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/env"
 	"github.com/projectcalico/calico/release/internal/images"
+	"github.com/projectcalico/calico/release/internal/metadata"
 	"github.com/projectcalico/calico/release/internal/outputs"
 	"github.com/projectcalico/calico/release/internal/registry"
 )
@@ -1014,7 +1015,7 @@ func verbs() []struct {
 func TestMetadata(t *testing.T) {
 	digest := "sha256:" + strings.Repeat("a", 64)
 	op := registry.Component{Registry: "quay.io/tigera", Image: "operator", Version: "v1.38.0"}
-	mustNotResolve := outputs.Digests{Resolve: func(string) (string, bool, error) {
+	mustNotResolve := metadata.Digests{Resolve: func(string) (string, bool, error) {
 		return "", false, errors.New("must not resolve")
 	}}
 
@@ -1028,11 +1029,12 @@ func TestMetadata(t *testing.T) {
 			if err := w.Add("quay.io/tigera/operator:v1.38.0@" + digest); err != nil {
 				t.Fatal(err)
 			}
-			got, err := Metadata(dir, op, mustNotResolve)
-			if err != nil {
+			var m metadata.Metadata
+			if err := Metadata(&m, dir, "operator", op, mustNotResolve); err != nil {
 				t.Fatal(err)
 			}
-			want := outputs.Component{Version: "v1.38.0", Image: "quay.io/tigera/operator:v1.38.0", Digest: digest}
+			got := m.Components["operator"]
+			want := metadata.Component{Version: "v1.38.0", Image: "quay.io/tigera/operator:v1.38.0", Digest: digest}
 			if got != want {
 				t.Errorf("operator = %+v, want %+v", got, want)
 			}
@@ -1040,19 +1042,20 @@ func TestMetadata(t *testing.T) {
 	}
 
 	t.Run("falls back to the registry when nothing was recorded", func(t *testing.T) {
-		got, err := Metadata(t.TempDir(), op, outputs.Digests{Resolve: func(string) (string, bool, error) {
+		var m metadata.Metadata
+		if err := Metadata(&m, t.TempDir(), "operator", op, metadata.Digests{Resolve: func(string) (string, bool, error) {
 			return digest, true, nil
-		}})
-		if err != nil {
+		}}); err != nil {
 			t.Fatal(err)
 		}
+		got := m.Components["operator"]
 		if got.Digest != digest {
 			t.Errorf("digest = %q, want %q", got.Digest, digest)
 		}
 	})
 
 	t.Run("fails on an unpublished operator when digests are required", func(t *testing.T) {
-		_, err := Metadata(t.TempDir(), op, outputs.Digests{Require: true, Resolve: func(string) (string, bool, error) {
+		err := Metadata(&metadata.Metadata{}, t.TempDir(), "operator", op, metadata.Digests{Require: true, Resolve: func(string) (string, bool, error) {
 			return "", false, nil
 		}})
 		if err == nil || !strings.Contains(err.Error(), "quay.io/tigera/operator:v1.38.0 is not published") {

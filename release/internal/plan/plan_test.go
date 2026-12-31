@@ -92,13 +92,13 @@ func TestRun(t *testing.T) {
 			},
 			{
 				name:    "a skipped requirement fails",
-				opts:    Options{Skip: map[string]bool{"a": true}},
+				opts:    Options{Steps: StepOptions{Skip: []string{"a"}}},
 				nodes:   []Node{{Name: "a", Do: noop}, {Name: "b", Requires: []string{"a"}, Do: noop}},
 				wantErr: `node "b" requires "a", which is off in this run`,
 			},
 			{
 				name:  "a skipped requirement that is done is met",
-				opts:  Options{Skip: map[string]bool{"a": true}},
+				opts:  Options{Steps: StepOptions{Skip: []string{"a"}}},
 				nodes: []Node{{Name: "a", Do: noop, Done: noop}, {Name: "b", Requires: []string{"a"}, Do: noop}},
 			},
 			{
@@ -107,7 +107,7 @@ func TestRun(t *testing.T) {
 			},
 			{
 				name:    "a skipped requirement that is not done fails",
-				opts:    Options{Skip: map[string]bool{"a": true}},
+				opts:    Options{Steps: StepOptions{Skip: []string{"a"}}},
 				nodes:   []Node{{Name: "a", Do: noop, Done: func() error { return errors.New("no output") }}, {Name: "b", Requires: []string{"a"}, Do: noop}},
 				wantErr: `node "b" requires "a", which is off and not done: no output`,
 			},
@@ -157,7 +157,7 @@ func TestRun(t *testing.T) {
 		done := func(name string) func() error {
 			return func() error { checks[name]++; return nil }
 		}
-		p, err := New(Options{Skip: map[string]bool{"a": true}},
+		p, err := New(Options{Steps: StepOptions{Skip: []string{"a"}}},
 			Node{Name: "a", Do: noop, Done: done("a")},
 			Node{Name: "b", Do: noop, Done: done("b")},
 			Node{Name: "c", Requires: []string{"a", "b"}, Do: noop},
@@ -278,7 +278,7 @@ func TestRun(t *testing.T) {
 		var calls []string
 		off := node(&calls, "off", "")
 		off.When = func() bool { return false }
-		p, err := New(Options{Skip: map[string]bool{"skipped": true}}, node(&calls, "a", ""), off, node(&calls, "skipped", ""))
+		p, err := New(Options{Steps: StepOptions{Skip: []string{"skipped"}}}, node(&calls, "a", ""), off, node(&calls, "skipped", ""))
 		if err != nil {
 			t.Fatalf("New: %v", err)
 		}
@@ -287,6 +287,31 @@ func TestRun(t *testing.T) {
 		}
 		if diff := cmp.Diff([]string{"validate a", "do a", "done a"}, calls); diff != "" {
 			t.Errorf("calls (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("a plan runs only the chosen steps, and every check", func(t *testing.T) {
+		var calls []string
+		p, err := New(Options{Steps: StepOptions{Steps: []string{"b"}}},
+			Node{Name: "check", Validate: func() error { calls = append(calls, "check"); return nil }},
+			node(&calls, "a", ""),
+			node(&calls, "b", ""),
+		)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		if err := p.Run(); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if diff := cmp.Diff([]string{"check", "validate b", "do b", "done b"}, calls); diff != "" {
+			t.Errorf("calls (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("a plan rejects steps and skip together", func(t *testing.T) {
+		_, err := New(Options{Steps: StepOptions{Steps: []string{"a"}, Skip: []string{"b"}}}, Node{Name: "a", Do: noop})
+		if err == nil || !strings.Contains(err.Error(), "not both") {
+			t.Errorf("New() = %v, want steps-and-skip error", err)
 		}
 	})
 
@@ -485,4 +510,42 @@ func names(nodes []Node) []string {
 		out = append(out, n.Name)
 	}
 	return out
+}
+
+func TestStepOptions(t *testing.T) {
+	t.Run("validate", func(t *testing.T) {
+		for desc, tc := range map[string]struct {
+			o       StepOptions
+			wantErr bool
+		}{
+			"allows none":            {StepOptions{}, false},
+			"allows steps":           {StepOptions{Steps: []string{"a"}}, false},
+			"allows skip":            {StepOptions{Skip: []string{"a"}}, false},
+			"rejects steps and skip": {StepOptions{Steps: []string{"a"}, Skip: []string{"b"}}, true},
+		} {
+			t.Run(desc, func(t *testing.T) {
+				if err := tc.o.Validate(); (err != nil) != tc.wantErr {
+					t.Errorf("Validate() = %v, want error %v", err, tc.wantErr)
+				}
+			})
+		}
+	})
+
+	t.Run("on", func(t *testing.T) {
+		for desc, tc := range map[string]struct {
+			o    StepOptions
+			want map[string]bool
+		}{
+			"none runs every step":        {StepOptions{}, map[string]bool{"a": true, "b": true}},
+			"steps run only those named":  {StepOptions{Steps: []string{"a"}}, map[string]bool{"a": true, "b": false}},
+			"skip runs all but the named": {StepOptions{Skip: []string{"a"}}, map[string]bool{"a": false, "b": true}},
+		} {
+			t.Run(desc, func(t *testing.T) {
+				got := map[string]bool{"a": tc.o.On("a"), "b": tc.o.On("b")}
+				if diff := cmp.Diff(tc.want, got); diff != "" {
+					t.Errorf("On (-want +got):\n%s", diff)
+				}
+			})
+		}
+	})
 }

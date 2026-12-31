@@ -28,6 +28,7 @@ import (
 	"github.com/projectcalico/calico/release/internal/archives"
 	"github.com/projectcalico/calico/release/internal/command"
 	"github.com/projectcalico/calico/release/internal/fsutil"
+	"github.com/projectcalico/calico/release/internal/metadata"
 	"github.com/projectcalico/calico/release/internal/outputs"
 	"github.com/projectcalico/calico/release/internal/steps"
 )
@@ -136,6 +137,19 @@ func Release(outputDir string, arches ...string) []Builder {
 		out = append(out, releaseBinaries{name: name, target: targets[name], outputDir: dir, arches: arches})
 	}
 	return out
+}
+
+// Metadata adds the binaries Release collects into outputDir to m, served
+// from baseURL.
+func Metadata(m *metadata.Metadata, outputDir, baseURL string) error {
+	return m.AddArtifacts(outputDir, baseURL, fsutil.DirFiles, fsutil.Match(func(name string) bool {
+		for c := range all() {
+			if outDir(c, outputDir) != "" && strings.HasPrefix(name, c+"-") {
+				return true
+			}
+		}
+		return false
+	}))
 }
 
 type releaseBinaries struct {

@@ -18,7 +18,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -41,6 +40,7 @@ import (
 	"github.com/projectcalico/calico/release/internal/images"
 	"github.com/projectcalico/calico/release/internal/imagescanner"
 	"github.com/projectcalico/calico/release/internal/manifests"
+	"github.com/projectcalico/calico/release/internal/metadata"
 	"github.com/projectcalico/calico/release/internal/operator"
 	"github.com/projectcalico/calico/release/internal/outputs"
 	"github.com/projectcalico/calico/release/internal/plan"
@@ -68,7 +68,7 @@ var (
 		operator.Step, images.Step, binaries.Step, charts.Step, manifests.Step,
 		archives.WindowsStep, archives.Step,
 	}
-	sharedPublishSteps      = []string{operator.Step, images.Step, charts.Step, outputs.MetadataStep, outputs.ChecksumStep}
+	sharedPublishSteps      = []string{operator.Step, images.Step, charts.Step, metadata.Step, outputs.ChecksumStep}
 	releasePublishSteps     = []string{branch.PushTagStep, github.ReleaseStep, charts.IndexStep}
 	hashreleasePublishSteps = []string{distribution.HashreleasePublishStep}
 
@@ -88,6 +88,11 @@ var (
 	// order they run.
 	HashreleasePublishSteps = func() []string {
 		return slices.Concat(sharedPublishSteps, hashreleasePublishSteps)
+	}
+
+	// MetadataSteps are the steps with a section in the metadata file.
+	MetadataSteps = func() []string {
+		return slices.Sorted(maps.Keys((&CalicoManager{}).metadataSections(nil)))
 	}
 )
 
@@ -149,10 +154,13 @@ func NewManager(opts ...Option) (*CalicoManager, error) {
 	}
 
 	// Skipping images means using the published ones, which the images step resolves.
-	if b.planOptions.Skip[images.Step] {
+	if steps := &b.planOptions.Steps; !steps.On(images.Step) {
 		b.images = false
-		b.planOptions.Skip = maps.Clone(b.planOptions.Skip)
-		delete(b.planOptions.Skip, images.Step)
+		if len(steps.Steps) > 0 {
+			steps.Steps = append(slices.Clone(steps.Steps), images.Step)
+		} else {
+			steps.Skip = slices.DeleteFunc(slices.Clone(steps.Skip), func(s string) bool { return s == images.Step })
+		}
 	}
 	return b, nil
 }
@@ -282,6 +290,7 @@ type CalicoManager struct {
 	planOptions  plan.Options
 	buildNodes   func() []plan.Node
 	publishNodes func() []plan.Node
+	metadataDoc  func() metadata.Document
 	operator     operator.Driver
 
 	retagImages  bool
@@ -494,41 +503,43 @@ func (r *CalicoManager) releaseArchiveRequires() []string {
 	return req
 }
 
-func (r *CalicoManager) BuildMetadata(dir string) error {
-	d := outputs.Digests{Resolve: r.digestResolver(), Require: !r.isHashRelease}
-	released := r.releasedComponents()
-	op, hasOperator := released[r.operatorImage]
-	delete(released, r.operatorImage)
-	components, err := images.Metadata(r.recordsDir, released, d)
-	if err != nil {
-		return fmt.Errorf("images metadata: %w", err)
+// Metadata prints the sections of the steps o picks, or the full file when it
+// picks none.
+func (r *CalicoManager) Metadata(o plan.StepOptions) error {
+	return r.metadata().Write(os.Stdout, o)
+}
+
+func (r *CalicoManager) metadata() metadata.Document {
+	if r.metadataDoc != nil {
+		return r.metadataDoc()
 	}
-	if hasOperator {
-		if components[r.operatorImage], err = operator.Metadata(r.recordsDir, op, d); err != nil {
-			return fmt.Errorf("operator metadata: %w", err)
-		}
+	m := &metadata.Metadata{Version: r.calicoVersion.String()}
+	return metadata.Document{
+		Record:   m,
+		Release:  func() error { return r.describeRelease(m) },
+		Sections: r.metadataSections(m),
+		Complete: func() error {
+			if r.downloadURL() == "" {
+				return nil
+			}
+			return m.CheckArtifacts(r.uploadDir(), github.AssetsFilter...)
+		},
 	}
-	charts, err := r.chartsMetadata(d)
+}
+
+func (r *CalicoManager) describeRelease(m *metadata.Metadata) error {
+	var tag string
+	if !r.isHashRelease && r.gitRef {
+		tag = r.calicoVersion.String()
+	}
+	source, err := metadata.GitSource(r.git, r.repo.FullName(), tag)
 	if err != nil {
 		return err
 	}
-	artifacts, err := r.artifacts(dir)
-	if err != nil {
-		return err
-	}
-	source, err := r.sourceMetadata()
-	if err != nil {
-		return err
-	}
-	return outputs.BuildMetadata(&outputs.Metadata{
-		Version:         r.calicoVersion.String(),
-		OperatorVersion: r.operatorVersion,
-		ChartVersion:    r.chart().Version(),
-		Source:          source,
-		Charts:          charts,
-		Artifacts:       artifacts,
-		Components:      components,
-	}, dir)
+	m.OperatorVersion = r.operatorVersion
+	m.ChartVersion = r.chart().Version()
+	m.Source = source
+	return nil
 }
 
 func (r *CalicoManager) metadataRequires() []string {
@@ -542,66 +553,73 @@ func (r *CalicoManager) metadataRequires() []string {
 	return req
 }
 
-// A detached HEAD, as CI often checks out, has no branch to record.
-func (r *CalicoManager) sourceMetadata() (outputs.Source, error) {
-	commit, err := r.git("rev-parse", "HEAD")
-	if err != nil {
-		return outputs.Source{}, fmt.Errorf("resolve HEAD: %w", err)
+func (r *CalicoManager) metadataSections(m *metadata.Metadata) map[string]func() error {
+	d := metadata.Digests{Resolve: r.digestResolver(), Require: !r.isHashRelease}
+	downloads := func(fill func(url string) error) func() error {
+		return func() error {
+			if url := r.downloadURL(); url != "" {
+				return fill(url)
+			}
+			return nil
+		}
 	}
-	branch, err := r.git("rev-parse", "--abbrev-ref", "HEAD")
-	if err != nil {
-		return outputs.Source{}, fmt.Errorf("determining branch: %w", err)
+	return map[string]func() error{
+		images.Step: func() error {
+			released := r.releasedComponents()
+			delete(released, r.operatorImage)
+			return images.Metadata(m, r.recordsDir, released, d)
+		},
+		operator.Step: func() error {
+			op, ok := r.releasedComponents()[r.operatorImage]
+			if !ok {
+				return nil
+			}
+			return operator.Metadata(m, r.recordsDir, r.operatorImage, op, d)
+		},
+		charts.Step: func() error {
+			archived := downloads(func(url string) error { return charts.ArchivesMetadata(m, r.uploadDir(), r.chart(), url) })
+			if err := archived(); err != nil {
+				return err
+			}
+			return r.chartsMetadata(m, d)
+		},
+		archives.Step:        downloads(func(url string) error { return archives.Metadata(m, r.archive(), url) }),
+		archives.WindowsStep: downloads(func(url string) error { return archives.WindowsMetadata(m, r.archive(), url) }),
+		binaries.Step:        downloads(func(url string) error { return binaries.Metadata(m, r.uploadDir(), url) }),
+		manifests.Step:       downloads(func(url string) error { return manifests.Metadata(m, r.uploadDir(), url) }),
 	}
-	src := outputs.Source{
-		Repository: r.repo.FullName(),
-		Commit:     strings.TrimSpace(commit),
-	}
-	if b := strings.TrimSpace(branch); b != "HEAD" {
-		src.Branch = b
-	}
-	if !r.isHashRelease && r.gitRef {
-		src.Tag = r.calicoVersion.String()
-	}
-	return src, nil
 }
 
-// artifacts describes the files in dir that users download, at the URL the
-// release serves them from.
-func (r *CalicoManager) artifacts(dir string) ([]outputs.Artifact, error) {
-	var base string
+// downloadURL is where users download the release's files from. It is empty
+// when the run publishes none.
+func (r *CalicoManager) downloadURL() string {
 	switch {
 	case r.isHashRelease && r.publishHashrelease:
-		base = r.hashrelease.URL()
+		return r.hashrelease.URL()
 	case !r.isHashRelease && r.githubRelease:
-		base = r.repo.DownloadURL(r.calicoVersion.String())
-	default:
-		return nil, nil
+		return r.repo.DownloadURL(r.calicoVersion.String())
 	}
-	return outputs.Artifacts(dir, base, github.AssetsFilter...)
+	return ""
 }
 
 // Each chart is recorded at the first registry it was published to.
-func (r *CalicoManager) chartsMetadata(d outputs.Digests) (*outputs.Charts, error) {
+func (r *CalicoManager) chartsMetadata(m *metadata.Metadata, d metadata.Digests) error {
 	if !r.helmCharts {
-		return nil, nil
+		return nil
 	}
 	if len(r.helmRegistries) == 0 {
-		return nil, fmt.Errorf("no helm chart registries specified")
+		return fmt.Errorf("no helm chart registries specified")
 	}
 	chart := r.chart()
 	at := charts.Published{Registry: r.helmRegistries[0], DownloadURL: r.chartsURL()}
 	switch {
 	case !r.helmIndex:
 	case r.isHashRelease:
-		index, err := url.JoinPath(r.hashrelease.URL(), charts.DirName)
-		if err != nil {
-			return nil, fmt.Errorf("hashrelease charts index: %w", err)
-		}
-		at.Index = index
+		at.Index = r.hashrelease.URL() + "/" + charts.DirName
 	default:
 		at.Index = chart.Repo()
 	}
-	return charts.Metadata(r.recordsDir, chart, at, d)
+	return charts.Metadata(m, r.recordsDir, chart, at, d)
 }
 
 // Fetch the registry from the calicoctl manifest file.
@@ -751,7 +769,7 @@ func (r *CalicoManager) hashreleaseUpload() distribution.Upload {
 		Name:     distribution.HashreleasePublishStep,
 		Source:   r.uploadDir(),
 		Skip:     !r.publishHashrelease,
-		Requires: []string{outputs.ChecksumStep, outputs.MetadataStep},
+		Requires: []string{outputs.ChecksumStep, metadata.Step},
 		Handler: distribution.HashreleaseServer{
 			Release:     &r.hashrelease,
 			Config:      &r.hashreleaseConfig,
@@ -854,8 +872,8 @@ func (r *CalicoManager) uploads() []distribution.Upload {
 	}
 	uploads = append(
 		uploads,
-		outputs.MetadataUpload(r.uploadDir(), r.buildMetadata, r.metadataRequires()...),
-		outputs.ChecksumUpload(r.runner, r.uploadDir(), github.AssetsFilter...),
+		metadata.Upload(r.metadata, r.uploadDir(), r.metadataRequires()...),
+		outputs.ChecksumUpload(r.runner, r.uploadDir(), []string{metadata.Step}, github.AssetsFilter...),
 	)
 	if r.isHashRelease {
 		return append(uploads, r.hashreleaseUpload())
@@ -874,10 +892,6 @@ func (r *CalicoManager) beforeImagesPublish() []string {
 		return nil
 	}
 	return []string{operator.Step}
-}
-
-func (r *CalicoManager) buildMetadata() error {
-	return r.BuildMetadata(r.uploadDir())
 }
 
 // Check general prerequisites for cutting and publishing a release.
@@ -1268,7 +1282,7 @@ func (r *CalicoManager) resolveOperator() ([]string, error) {
 }
 
 func (r *CalicoManager) includesOperator() bool {
-	return r.operator.Do != nil && !r.planOptions.Skip[operator.Step]
+	return r.operator.Do != nil && r.planOptions.Steps.On(operator.Step)
 }
 
 // checkResolved lets an excluded component's missing images pass, and leaves

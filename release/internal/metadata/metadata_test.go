@@ -12,22 +12,25 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package outputs
+package metadata
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	approvals "github.com/approvals/go-approval-tests"
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 	"go.yaml.in/yaml/v3"
 
-	"github.com/projectcalico/calico/release/internal/distribution"
 	"github.com/projectcalico/calico/release/internal/fsutil"
+	"github.com/projectcalico/calico/release/internal/outputs"
 	"github.com/projectcalico/calico/release/internal/registry"
 )
 
@@ -40,72 +43,42 @@ func (r *record) attest() ([]byte, error) {
 	return r.body, r.attestErr
 }
 
-func TestMetadataUpload(t *testing.T) {
-	t.Run("requires the steps the caller names", func(t *testing.T) {
-		u := MetadataUpload(t.TempDir(), nil, "images", "charts")
-		if diff := cmp.Diff([]string{"images", "charts"}, u.Requires); diff != "" {
-			t.Errorf("requires (-want +got):\n%s", diff)
-		}
-	})
-
-	t.Run("is done once build writes the metadata", func(t *testing.T) {
-		dir := t.TempDir()
-		build := func() error { return BuildMetadata(&record{body: []byte("version: v3.30.0\n")}, dir) }
-		u := MetadataUpload(dir, build)
-		if err := u.Done(); err == nil {
-			t.Fatal("done before build ran")
-		}
-		if err := u.Handler.(distribution.Preparer).Action(); err != nil {
-			t.Fatalf("action: %v", err)
-		}
-		if err := u.Done(); err != nil {
-			t.Errorf("not done after build: %v", err)
-		}
-	})
+func (r *record) sections() ([]byte, error) {
+	return r.body, r.attestErr
 }
 
-func TestBuildMetadata(t *testing.T) {
-	t.Run("writes the bytes the record produced", func(t *testing.T) {
-		dir := t.TempDir()
-		if err := BuildMetadata(&record{body: []byte("version: v3.30.0\n")}, dir); err != nil {
-			t.Fatal(err)
-		}
-		got, err := os.ReadFile(filepath.Join(dir, MetadataFileName))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(got) != "version: v3.30.0\n" {
-			t.Errorf("metadata = %q, want %q", got, "version: v3.30.0\n")
-		}
-	})
-
-	for _, tc := range []struct {
-		name string
-		rec  *record
-		want string
-	}{
-		{"writes nothing when the record fails", &record{attestErr: errors.New("no version specified")}, "no version specified"},
+func TestWriteRecord(t *testing.T) {
+	for name, marshal := range map[string]func(Record) ([]byte, error){
+		"full":     Record.attest,
+		"sections": Record.sections,
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			wantErrContains(t, BuildMetadata(tc.rec, dir), tc.want)
-			if _, err := os.Stat(filepath.Join(dir, MetadataFileName)); !errors.Is(err, os.ErrNotExist) {
-				t.Errorf("stat metadata = %v, want it not to exist", err)
-			}
+		write := func(r Record, w io.Writer) error { return writeRecord(r, w, marshal) }
+		t.Run(name, func(t *testing.T) {
+			t.Run("writes the bytes the record produced", func(t *testing.T) {
+				var buf bytes.Buffer
+				if err := write(&record{body: []byte("version: v3.30.0\n")}, &buf); err != nil {
+					t.Fatal(err)
+				}
+				if got := buf.String(); got != "version: v3.30.0\n" {
+					t.Errorf("metadata = %q, want %q", got, "version: v3.30.0\n")
+				}
+			})
+
+			t.Run("writes nothing when the record fails", func(t *testing.T) {
+				var buf bytes.Buffer
+				wantErrContains(t, write(&record{body: []byte("x"), attestErr: errors.New("no version specified")}, &buf), "no version specified")
+				if buf.Len() != 0 {
+					t.Errorf("wrote %q, want nothing", buf.String())
+				}
+			})
+
+			t.Run("needs a record", func(t *testing.T) {
+				if err := write(nil, io.Discard); err == nil {
+					t.Error("wrote metadata with no record")
+				}
+			})
 		})
 	}
-
-	t.Run("needs a directory", func(t *testing.T) {
-		if err := BuildMetadata(&record{body: []byte("x")}, ""); err == nil {
-			t.Error("built metadata with no directory")
-		}
-	})
-
-	t.Run("needs a record", func(t *testing.T) {
-		if err := BuildMetadata(nil, t.TempDir()); err == nil {
-			t.Error("built metadata with no record")
-		}
-	})
 }
 
 func TestMetadataAttest(t *testing.T) {
@@ -113,6 +86,7 @@ func TestMetadataAttest(t *testing.T) {
 		return Metadata{
 			Version:         "v3.30.0",
 			OperatorVersion: "v1.38.0",
+			ChartVersion:    "v3.30.0",
 			Source:          Source{Repository: "https://github.com/projectcalico/calico", Commit: "abc123", Branch: "release-v3.30", Tag: "v3.30.0"},
 			Components: map[string]Component{
 				"operator": {Version: "v1.38.0", Image: "quay.io/tigera/operator:v1.38.0", Digest: "sha256:aaa"},
@@ -287,85 +261,84 @@ func TestMetadataAttest(t *testing.T) {
 		_, err := m.attest()
 		wantErrContains(t, err, "no components")
 	})
+
+	t.Run("renders the full file", func(t *testing.T) {
+		m := valid()
+		m.Charts = testCharts()
+		m.Artifacts = []Artifact{{Name: "release.tgz", Size: 5, SHA256: "abc", URL: "https://example.com/release.tgz"}}
+		bs, err := m.attest()
+		if err != nil {
+			t.Fatal(err)
+		}
+		approvals.VerifyString(t, string(bs))
+	})
 }
 
-func TestDescribeArtifacts(t *testing.T) {
-	dir := t.TempDir()
-	write := func(name, body string) string {
-		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+func TestMetadataSections(t *testing.T) {
+	t.Run("writes only the sections that are set", func(t *testing.T) {
+		m := Metadata{
+			Version:    "v3.30.0",
+			Charts:     testCharts(),
+			Components: map[string]Component{"node": {Version: "v3.30.0", Image: "quay.io/calico/node:v3.30.0", Digest: "sha256:aaa"}},
+		}
+		bs, err := m.sections()
+		if err != nil {
 			t.Fatal(err)
 		}
-		return path
+		approvals.VerifyString(t, string(bs))
+	})
+
+	t.Run("writes only the version for a record with no sections", func(t *testing.T) {
+		bs, err := Metadata{Version: "v3.30.0"}.sections()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := strings.TrimSpace(string(bs)), "version: v3.30.0"; got != want {
+			t.Errorf("sections = %q, want %q", got, want)
+		}
+	})
+
+	for desc, tc := range map[string]struct {
+		m    Metadata
+		want string
+	}{
+		"rejects a record with no version": {Metadata{}, "no version"},
+		"rejects an incomplete component":  {Metadata{Version: "v3.30.0", Components: map[string]Component{"node": {Image: "quay.io/calico/node:v3.30.0"}}}, "component node"},
+		"rejects incomplete charts":        {Metadata{Version: "v3.30.0", Charts: &Charts{Version: "v3.30.0"}}, "charts"},
+		"rejects an incomplete artifact":   {Metadata{Version: "v3.30.0", Artifacts: []Artifact{{Name: "release.tgz", URL: "https://example.com/release.tgz"}}}, "artifact release.tgz"},
+	} {
+		t.Run(desc, func(t *testing.T) {
+			_, err := tc.m.sections()
+			wantErrContains(t, err, tc.want)
+		})
 	}
-	describe := func(files ...ArtifactFile) ([]Artifact, error) {
-		return DescribeArtifacts(files)
-	}
+}
 
-	t.Run("records each file's size, hash and url", func(t *testing.T) {
-		got, err := describe(ArtifactFile{Name: "release.tgz", Path: write("release.tgz", "hello"), URL: "https://example.com/v3.30.0/release.tgz"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := []Artifact{{
-			Name:   "release.tgz",
-			Size:   5,
-			SHA256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
-			URL:    "https://example.com/v3.30.0/release.tgz",
-		}}
-		if diff := cmp.Diff(want, got); diff != "" {
-			t.Errorf("artifacts (-want +got):\n%s", diff)
-		}
-	})
-
-	t.Run("names a file in a folder by its path below the upload", func(t *testing.T) {
-		if err := os.MkdirAll(filepath.Join(dir, "ocp"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		got, err := describe(ArtifactFile{Name: "ocp/crs.yaml", Path: write("ocp/crs.yaml", "hello"), URL: "https://example.com/ocp/crs.yaml"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(got) != 1 || got[0].Name != "ocp/crs.yaml" {
-			t.Errorf("artifacts = %+v, want one named ocp/crs.yaml", got)
-		}
-	})
-
-	t.Run("leaves out the metadata and sums files", func(t *testing.T) {
-		got, err := describe(
-			ArtifactFile{Name: MetadataFileName, Path: write(MetadataFileName, "version: v3.30.0"), URL: "https://example.com/" + MetadataFileName},
-			ArtifactFile{Name: SumsFileName, Path: write(SumsFileName, "sums"), URL: "https://example.com/" + SumsFileName},
-		)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(got) != 0 {
-			t.Errorf("artifacts = %+v, want none", got)
-		}
-	})
-
-	t.Run("fails on a file it cannot read", func(t *testing.T) {
-		_, err := describe(ArtifactFile{Name: "missing.tgz", Path: filepath.Join(dir, "missing.tgz"), URL: "https://example.com/missing.tgz"})
-		wantErrContains(t, err, "missing.tgz")
-	})
+func testCharts() *Charts {
+	return &Charts{Version: "v3.30.0", Index: "https://example.com/charts", Entries: map[string]Chart{
+		"crds": {Image: "quay.io/calico/charts/crds:v3.30.0", Digest: "sha256:aaa", URL: "https://example.com/crds-v3.30.0.tgz"},
+	}}
 }
 
 func TestArtifacts(t *testing.T) {
-	dir := t.TempDir()
-	for name, body := range map[string]string{
-		"release.tgz":    "hello",
-		"notes.md":       "notes",
-		MetadataFileName: "version: v3.30.0",
-		SumsFileName:     "sums",
-		"charts/a.tgz":   "chart",
-	} {
-		path := filepath.Join(dir, name)
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
+	newDir := func(t *testing.T) string {
+		dir := t.TempDir()
+		for name, body := range map[string]string{
+			"release.tgz":        "hello",
+			"notes.md":           "notes",
+			FileName:             "version: v3.30.0",
+			outputs.SumsFileName: "sums",
+			"charts/a.tgz":       "chart",
+		} {
+			path := filepath.Join(dir, name)
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
 		}
-		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		return dir
 	}
 	names := func(artifacts []Artifact) []string {
 		var out []string
@@ -375,34 +348,56 @@ func TestArtifacts(t *testing.T) {
 		return out
 	}
 
-	t.Run("describes the top-level files at the base URL, without the metadata and sums", func(t *testing.T) {
-		got, err := Artifacts(dir, "https://example.com/v3.30.0", fsutil.DirFiles)
-		if err != nil {
+	t.Run("adds the top-level files at the base URL, without the metadata and sums", func(t *testing.T) {
+		var m Metadata
+		if err := m.AddArtifacts(newDir(t), "https://example.com/v3.30.0", fsutil.DirFiles); err != nil {
 			t.Fatal(err)
 		}
-		if diff := cmp.Diff([]string{"notes.md", "release.tgz"}, names(got)); diff != "" {
-			t.Errorf("names (-want +got):\n%s", diff)
+		want := []Artifact{
+			{Name: "notes.md", Size: 5, SHA256: "ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309", URL: "https://example.com/v3.30.0/notes.md"},
+			{Name: "release.tgz", Size: 5, SHA256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824", URL: "https://example.com/v3.30.0/release.tgz"},
 		}
-		for _, a := range got {
-			if want := "https://example.com/v3.30.0/" + a.Name; a.URL != want {
-				t.Errorf("%s url = %q, want %q", a.Name, a.URL, want)
-			}
+		if diff := cmp.Diff(want, m.Artifacts); diff != "" {
+			t.Errorf("artifacts (-want +got):\n%s", diff)
 		}
 	})
 
-	t.Run("describes only what the filters pick", func(t *testing.T) {
-		got, err := Artifacts(dir, "https://example.com", fsutil.DirFiles, fsutil.Include("release.tgz"))
-		if err != nil {
-			t.Fatal(err)
+	t.Run("adds in any order to the same sorted list", func(t *testing.T) {
+		dir := newDir(t)
+		var m Metadata
+		for _, name := range []string{"release.tgz", "notes.md"} {
+			if err := m.AddArtifacts(dir, "https://example.com", fsutil.DirFiles, fsutil.Include(name)); err != nil {
+				t.Fatal(err)
+			}
 		}
-		if diff := cmp.Diff([]string{"release.tgz"}, names(got)); diff != "" {
+		if diff := cmp.Diff([]string{"notes.md", "release.tgz"}, names(m.Artifacts)); diff != "" {
 			t.Errorf("names (-want +got):\n%s", diff)
 		}
 	})
 
 	t.Run("fails on a missing dir", func(t *testing.T) {
-		_, err := Artifacts(filepath.Join(dir, "missing"), "https://example.com", fsutil.DirFiles)
-		wantErrContains(t, err, "list artifacts")
+		var m Metadata
+		wantErrContains(t, m.AddArtifacts(filepath.Join(t.TempDir(), "missing"), "https://example.com", fsutil.DirFiles), "list artifacts")
+	})
+
+	t.Run("check passes when every download is added", func(t *testing.T) {
+		dir := newDir(t)
+		var m Metadata
+		if err := m.AddArtifacts(dir, "https://example.com", fsutil.DirFiles); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.CheckArtifacts(dir, fsutil.DirFiles); err != nil {
+			t.Error(err)
+		}
+	})
+
+	t.Run("check names a download no step added", func(t *testing.T) {
+		dir := newDir(t)
+		var m Metadata
+		if err := m.AddArtifacts(dir, "https://example.com", fsutil.DirFiles, fsutil.Include("release.tgz")); err != nil {
+			t.Fatal(err)
+		}
+		wantErrContains(t, m.CheckArtifacts(dir, fsutil.DirFiles), "no step describes downloads [notes.md]")
 	})
 }
 

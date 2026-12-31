@@ -1,0 +1,14 @@
+version: v3.30.0
+charts:
+    version: v3.30.0
+    index: https://example.com/charts
+    entries:
+        crds:
+            image: quay.io/calico/charts/crds:v3.30.0
+            digest: sha256:aaa
+            url: https://example.com/crds-v3.30.0.tgz
+components:
+    node:
+        version: v3.30.0
+        image: quay.io/calico/node:v3.30.0
+        digest: sha256:aaa
